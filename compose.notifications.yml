@@ -1,0 +1,27 @@
+# Optional alternative to n8n. Local environment variables only; never commit them.
+# docker compose -f docker-compose.yml -f compose.notifications.yml --profile notifications up -d
+services:
+  notification-delivery:
+    profiles: [notifications]
+    image: python:3.13-alpine
+    restart: unless-stopped
+    user: "${DOCKER_UID:-1000}:${DOCKER_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BC_NOTIFICATIONS_URL: http://basuracero-app:${NOTIFICATIONS_INTERNAL_PORT:-5051}/internal/notifications
+      NOTIFICATIONS_WORKER_TOKEN: ${NOTIFICATIONS_WORKER_TOKEN:-}
+      NOTIFICATIONS_SMTP_HOST: ${NOTIFICATIONS_SMTP_HOST:-}
+      NOTIFICATIONS_SMTP_PORT: ${NOTIFICATIONS_SMTP_PORT:-587}
+      NOTIFICATIONS_SMTP_MODE: ${NOTIFICATIONS_SMTP_MODE:-starttls}
+      NOTIFICATIONS_SMTP_FROM: ${NOTIFICATIONS_SMTP_FROM:-}
+      NOTIFICATIONS_SMTP_USER: ${NOTIFICATIONS_SMTP_USER:-}
+      NOTIFICATIONS_SMTP_PASSWORD: ${NOTIFICATIONS_SMTP_PASSWORD:-}
+      PYTHONDONTWRITEBYTECODE: '1'
+    volumes:
+      - ./scripts/notification-delivery.py:/worker.py:ro
+    command: [python, /worker.py, --loop]
+    depends_on:
+      basuracero-app:
+        condition: service_healthy

@@ -144,6 +144,7 @@ const db = new sqlite3.Database(dbPath, (err) => {
         barrio TEXT,
         estado TEXT DEFAULT 'activa',
         fecha_solucion DATETIME,
+        cierre_origen TEXT CHECK(cierre_origen IN ('autor','votos','admin')),
         fecha_spam DATETIME,
         ip TEXT,
         codigo_unico TEXT,
@@ -156,8 +157,17 @@ const db = new sqlite3.Database(dbPath, (err) => {
         ip TEXT,
         fecha DATETIME DEFAULT CURRENT_TIMESTAMP,
         usuario TEXT,
+        es_autor INTEGER CHECK(es_autor IN (0,1)),
         FOREIGN KEY (incidencia_id) REFERENCES incidencias(id)
       )`);
+
+      db.run(`CREATE TABLE IF NOT EXISTS notification_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incidencia_id INTEGER NOT NULL REFERENCES incidencias(id) ON DELETE CASCADE,
+        observed_at INTEGER NOT NULL,
+        action_id TEXT NOT NULL UNIQUE
+      )`);
+      db.run('CREATE INDEX IF NOT EXISTS idx_notification_observations_incidence ON notification_observations(incidencia_id,observed_at)');
 
       db.run(`CREATE TABLE IF NOT EXISTS reportes_inadecuado (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

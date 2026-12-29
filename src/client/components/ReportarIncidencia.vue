@@ -2,6 +2,7 @@
   <div>
     <v-dialog 
       v-model="dialog" 
+      :close-on-back="$route.query.privacidadCorreo !== '1'"
       :max-width="$vuetify.display.smAndDown ? '99%' : '600px'"
       :fullscreen="$vuetify.display.xs"
     >
@@ -223,7 +224,7 @@
 
             <v-text-field
               v-model="incidencia.nombre"
-              label="Tu nombre o apodo"
+              :label="notificacionesHabilitadas ? 'Tu nombre o apodo *' : 'Tu nombre o apodo'"
               :rules="[
                 v => !!v || 'El nombre o apodo es necesario',
                 v => /^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s]{1,20}$/.test(v) || 'Solo letras, números y espacios. Máximo 20 caracteres.'
@@ -238,10 +239,46 @@
               </template>
             </v-text-field>
             
+            <template v-if="notificacionesHabilitadas">
+              <v-text-field
+                v-model="correoNotificaciones"
+                @update:model-value="correoEditado"
+                label="Correo electrónico (opcional)"
+                type="email"
+                autocomplete="email"
+                maxlength="254"
+                hide-details
+                class="mt-1 mb-2"
+              >
+                <template v-slot:prepend><v-icon>mdi-email-outline</v-icon></template>
+              </v-text-field>
+              <p class="text-caption text-medium-emphasis ml-10 mb-2" style="line-height: 1.4;">
+                Recibe avisos sobre esta incidencia y conserva la opción de gestionarla más adelante. Tu correo no será público.
+                <a ref="enlacePrivacidad" href="#privacidad-correo" @click.prevent="abrirPrivacidad"
+                   style="color: rgb(var(--v-theme-primary)); text-decoration: underline;">Cómo usamos tu correo</a>
+              </p>
+              <div v-if="correoNotificaciones && !correoConsentido" class="ml-10 mb-3">
+                <p class="text-caption text-medium-emphasis">Correo recordado. Solo recibirás avisos de esta incidencia si lo autorizas.</p>
+                <v-btn variant="outlined" size="small" color="primary" class="mt-1" @click="correoConsentido = true">Recibir avisos por correo</v-btn>
+              </div>
+              <v-dialog v-model="mostrarPrivacidad" :close-on-back="false" max-width="480" scrollable aria-labelledby="privacidad-correo-titulo">
+                <v-card>
+                  <v-card-title id="privacidad-correo-titulo" class="text-wrap">Cómo usamos tu correo</v-card-title>
+                  <v-card-text>
+                    <p>{{ privacidadController }} es la responsable de tus datos. Usaremos tu correo con tu consentimiento para avisarte y facilitar futuras gestiones de esta incidencia. No será público. Lo conservaremos mientras exista la incidencia, salvo que lo elimines.</p>
+                    <p class="mt-3">Desde el enlace de cada correo podrás cancelar los avisos o eliminar tu correo. También puedes escribir a <a :href="`mailto:${privacidadContact}`" style="overflow-wrap: anywhere;">{{ privacidadContact }}</a>, indicando qué incidencia es.</p>
+                    <p class="mt-3">También puedes solicitar el acceso, rectificación o supresión de tus datos, limitar u oponerte a su uso, pedir su portabilidad o reclamar ante la <a href="https://www.aepd.es/" target="_blank" rel="noopener noreferrer">AEPD</a>.</p>
+                    <details v-if="privacidadAdditionalInfo" class="mt-3 text-caption"><summary>Más información sobre privacidad</summary><p class="mt-2">Para enviar los avisos usamos un servicio de correo. El mensaje puede incluir el tipo, calle, nombre o apodo y foto ya públicos.</p><p class="mt-2">{{ privacidadAdditionalInfo }}</p></details>
+                  </v-card-text>
+                  <v-card-actions class="px-4 pb-4 pt-2"><v-btn block variant="flat" color="primary" @click="mostrarPrivacidad = false">Cerrar</v-btn></v-card-actions>
+                </v-card>
+              </v-dialog>
+            </template>
             <v-checkbox
               v-model="recordarNombre"
-              label="Recordar mi nombre"
+              :label="notificacionesHabilitadas ? 'Recordar mi nombre y correo' : 'Recordar mi nombre'"
               class="mb-4"
+              @update:model-value="cambiarRecordar"
             ></v-checkbox>
 
             <v-checkbox
@@ -351,7 +388,7 @@
 </template>
 
 <script>
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useDisplay } from 'vuetify'
 import axios from 'axios'
 import { WidgetInstance } from 'friendly-challenge'
@@ -380,6 +417,11 @@ export default {
       type: Object,
       default: () => ({})
     },
+    correoTemporal: {
+      type: String,
+      default: ''
+    },
+    correoTemporalConsentido: { type: Boolean, default: false },
     datosFormulario: {
       type: Object,
       default: () => ({})
@@ -393,7 +435,7 @@ export default {
       default: () => []
     }
   },
-  emits: ['update:modelValue', 'incidencia-creada', 'seleccionar-en-mapa', 'actualizar-datos', 'incidencia-seleccionada'],
+  emits: ['update:modelValue', 'incidencia-creada', 'seleccionar-en-mapa', 'actualizar-datos', 'incidencia-seleccionada', 'actualizar-correo', 'actualizar-consentimiento-correo'],
   setup(props, { emit }) {
     const runtimeConfig = getRuntimeConfig()
     const CIUDAD_LAT_MIN = Number(runtimeConfig.CIUDAD_LAT_MIN)
@@ -440,7 +482,38 @@ export default {
     const reconocimientoVozActivo = ref(false)
     const reconocimientoVozDisponible = ref(false)
     let reconocimientoVoz = null
-    const recordarNombre = ref(true)
+    const notificacionesHabilitadas = runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true'
+    const privacidadController = runtimeConfig.NOTIFICATIONS_PRIVACY_CONTROLLER
+    const privacidadContact = runtimeConfig.NOTIFICATIONS_PRIVACY_CONTACT
+    const privacidadAdditionalInfo = runtimeConfig.NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO
+    const correoNotificaciones = ref(notificacionesHabilitadas ? props.correoTemporal : '')
+    const correoConsentido = ref(Boolean(notificacionesHabilitadas && props.correoTemporal && props.correoTemporalConsentido))
+    const correoEditado = valor => { correoConsentido.value = Boolean(valor?.trim()) }
+    const mostrarPrivacidad = ref(false)
+    const enlacePrivacidad = ref(null)
+    const recordarNombre = ref(!notificacionesHabilitadas)
+
+    const abrirPrivacidad = async () => {
+      if (mostrarPrivacidad.value) return
+      await router.push({ query: { ...route.query, privacidadCorreo: '1' } })
+      mostrarPrivacidad.value = true
+    }
+    watch(() => route.query.privacidadCorreo, async (valor, anterior) => {
+      if (anterior === '1' && valor !== '1') {
+        mostrarPrivacidad.value = false
+        await nextTick()
+        enlacePrivacidad.value?.focus()
+      }
+    })
+    watch(mostrarPrivacidad, (abierta) => {
+      if (!abierta && route.query.privacidadCorreo === '1') router.back()
+    })
+    watch(correoNotificaciones, valor => {
+      if (notificacionesHabilitadas) emit('actualizar-correo', valor)
+    })
+    watch(correoConsentido, valor => {
+      if (notificacionesHabilitadas) emit('actualizar-consentimiento-correo', valor)
+    })
     const cameraInput = ref(null)
     const fileInput = ref(null)
     const aceptaLicencia = ref(false)
@@ -669,7 +742,8 @@ export default {
     }
 
     const enviarIncidencia = async () => {
-      if (!form.value.validate()) return
+      const { valid } = await form.value.validate()
+      if (!valid) return
 
       guardarNombre()
 
@@ -685,6 +759,9 @@ export default {
             formData.append(key, incidencia.value[key])
           }
         }
+        if (notificacionesHabilitadas && correoConsentido.value && correoNotificaciones.value?.trim()) {
+          formData.append('notificationEmail', correoNotificaciones.value.trim())
+        }
         formData.append('direccion', direccion.value)
         formData.append('frc-captcha-solution', captchaSolution.value)
 
@@ -695,7 +772,7 @@ export default {
         añadirIncidenciaUsuario(id, codigoUnico)
         
         enviarEventoMatomo('Incidencia', 'Enviar', 'Éxito', incidencia.value.tipo_id);
-        emit('incidencia-creada', id);
+        emit('incidencia-creada', id, notificacionesHabilitadas ? response.data.notificationStatus : undefined);
         cerrar();
         resetForm();
         emit('actualizar-datos', {
@@ -707,7 +784,7 @@ export default {
           nombre: ''
         });
       } catch (error) {
-        console.error('Error al enviar incidencia:', error)
+        console.error('Error al enviar incidencia:', error?.response?.status || error?.code || 'desconocido')
         const mensajeAmigable = getClientErrorMessage(error);
         notificacionMensaje.value = mensajeAmigable;
         notificacionTipo.value = 'error';
@@ -728,6 +805,8 @@ export default {
       previewUrls.value = []
       direccion.value = ''
       aceptaLicencia.value = false
+      correoNotificaciones.value = ''
+      correoConsentido.value = false
       if (form.value) {
         form.value.reset()
         form.value.resetValidation()
@@ -831,14 +910,38 @@ export default {
 
     const cargarNombreGuardado = () => {
       const nombreGuardado = localStorage.getItem('nombreUsuario')
-      if (nombreGuardado) {
+      if (nombreGuardado && !incidencia.value.nombre) {
         incidencia.value.nombre = nombreGuardado
       }
+      if (notificacionesHabilitadas) {
+        recordarNombre.value = localStorage.getItem('recordarDatosNotificaciones') === 'true'
+        if (recordarNombre.value && !correoNotificaciones.value) {
+          correoNotificaciones.value = localStorage.getItem('correoNotificaciones') || ''
+          correoConsentido.value = false
+        }
+      }
+    }
+
+    const borrarDatosGuardados = () => {
+      localStorage.removeItem('nombreUsuario')
+      localStorage.removeItem('correoNotificaciones')
+      localStorage.removeItem('recordarDatosNotificaciones')
+    }
+
+    const cambiarRecordar = valor => {
+      if (notificacionesHabilitadas && !valor) borrarDatosGuardados()
     }
 
     const guardarNombre = () => {
       if (recordarNombre.value && incidencia.value.nombre) {
         localStorage.setItem('nombreUsuario', incidencia.value.nombre)
+        if (notificacionesHabilitadas) {
+          localStorage.setItem('recordarDatosNotificaciones', 'true')
+          if (correoNotificaciones.value?.trim()) localStorage.setItem('correoNotificaciones', correoNotificaciones.value.trim())
+          else localStorage.removeItem('correoNotificaciones')
+        }
+      } else if (notificacionesHabilitadas) {
+        borrarDatosGuardados()
       } else {
         localStorage.removeItem('nombreUsuario')
       }
@@ -959,6 +1062,17 @@ export default {
       reconocimientoVozDisponible,
       activarReconocimientoVoz,
       recordarNombre,
+      cambiarRecordar,
+      notificacionesHabilitadas,
+      correoNotificaciones,
+      correoConsentido,
+      correoEditado,
+      mostrarPrivacidad,
+      abrirPrivacidad,
+      enlacePrivacidad,
+      privacidadController,
+      privacidadContact,
+      privacidadAdditionalInfo,
       removeImage,
       cameraInput,
       fileInput,

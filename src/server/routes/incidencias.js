@@ -12,8 +12,10 @@ const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const { toCSV, toGeoJSON } = require('../utils/formatters');
 const { getAmigableErrorMessage, getSpecificErrorMessage } = require('../utils/errorMessages');
-const { run: runAsync } = require('../utils/dbAsync');
+const { run: runAsync, get: getAsync } = require('../utils/dbAsync');
 const { recordActivity } = require('../utils/activity');
+const { queueReportNotification } = require('../notifications/routes');
+const { resolveWithOwnerCode } = require('../utils/authorResolution');
 const { getCachedAppSettings } = require('../admin/settings');
 
 // Asegurarse de que la carpeta uploads existe
@@ -388,7 +390,8 @@ router.post('/', crearIncidenciaLimiter, (req, res) => {
                   return;
                 }
                 await recordActivity({ eventType: 'incidencia_creada', eventGroup: 'incidencias', actorType: 'citizen', incidenciaId });
-                res.json({ id: incidenciaId, codigoUnico: codigoUnico });
+                const notificationStatus = await queueReportNotification({ incidenceId: incidenciaId, email: req.body.notificationEmail, ownerCode: codigoUnico, requester: ip });
+                res.json({ id: incidenciaId, codigoUnico: codigoUnico, ...(notificationStatus !== 'skipped' ? { notificationStatus } : {}) });
               });
             })
             .catch(async (err) => {
@@ -907,6 +910,7 @@ router.get('/:id', publicReadLimiter, (req, res) => {
     SELECT i.id, i.tipo_id, t.nombre as tipo, t.icono as icono, i.descripcion, i.latitud, i.longitud, i.nombre, i.fecha, i.estado, i.fecha_solucion,
            COALESCE(i.direccion, '') as direccion,
            i.direccion_json,
+           (SELECT MAX(observed_at) FROM notification_observations WHERE incidencia_id=i.id) AS ultima_comprobacion_pendiente_epoch,
            (SELECT COUNT(*) FROM reportes_solucion WHERE incidencia_id = i.id) as reportes_solucion,
            (SELECT COUNT(*) FROM reportes_inadecuado WHERE incidencia_id = i.id) as reportes_inadecuado,
            (SELECT COUNT(*) FROM external_report_events WHERE incidencia_id = i.id)
@@ -935,6 +939,9 @@ router.get('/:id', publicReadLimiter, (req, res) => {
       console.error('Error al parsear direccion_json:', e);
       row.direccion_completa = null;
     }
+
+    row.ultima_comprobacion_pendiente = row.ultima_comprobacion_pendiente_epoch ? new Date(row.ultima_comprobacion_pendiente_epoch * 1000).toISOString() : null;
+    delete row.ultima_comprobacion_pendiente_epoch;
 
     // Obtener las imágenes de la incidencia
     db.all('SELECT ruta_imagen FROM imagenes_incidencias WHERE incidencia_id = ?', [incidenciaId], (err, imagenes) => {
@@ -985,7 +992,16 @@ router.post('/:id/solucionada', reporteLimiter, async (req, res) => {
       return res.status(404).json({ error: 'Incidencia no encontrada' });
     }
 
-    const esAutor = incidencia.codigo_unico && codigoUnico && incidencia.codigo_unico === codigoUnico;
+    if (incidencia.estado !== 'activa') return res.status(409).json({ error: 'Esta incidencia ya no está pendiente' });
+    const esAutor = Boolean(incidencia.codigo_unico && codigoUnico && incidencia.codigo_unico === codigoUnico);
+
+    if (esAutor) {
+      const closed = await resolveWithOwnerCode({dbPath:db.dbPath,incidenciaId,codigoUnico,ip,nombre});
+      if (!closed) return res.status(409).json({error:'Esta incidencia ya no está pendiente'});
+      await recordActivity({ eventType: 'voto_solucion_recibido', eventGroup: 'resolucion', actorType: 'citizen', incidenciaId });
+      await recordActivity({ eventType: 'incidencia_resuelta_por_autor', eventGroup: 'resolucion', actorType: 'citizen', incidenciaId });
+      return res.json({solucionada:true,reportes_solucion:1,esAutor:true});
+    }
 
     // Verificar si ya existe un reporte de esta IP
     const reporteExistente = await new Promise((resolve, reject) => {
@@ -995,52 +1011,31 @@ router.post('/:id/solucionada', reporteLimiter, async (req, res) => {
       });
     });
 
-    if (reporteExistente && !esAutor) {
+    if (reporteExistente) {
       return res.status(400).json({ error: 'Ya has reportado esto antes' });
     }
 
-    // Insertar el reporte de solución
-    await new Promise((resolve, reject) => {
-      db.run('INSERT INTO reportes_solucion (incidencia_id, ip, fecha, usuario) VALUES (?, ?, datetime("now", "localtime"), ?)',
-        [incidenciaId, ip, nombre],
-        (err) => {
-          if (err) {
-            console.error('Error al insertar reporte de solución:', err);
-            reject(err);
-          } else {
-            resolve();
-          }
-        });
-    });
+    // Atomic state/deduplication guard: a late or concurrent report cannot add a vote to a closed incident.
+    const inserted = await runAsync(`INSERT INTO reportes_solucion (incidencia_id,ip,fecha,usuario,es_autor)
+      SELECT ?,?,datetime('now','localtime'),?,0
+      WHERE EXISTS (SELECT 1 FROM incidencias WHERE id=? AND estado='activa')
+        AND NOT EXISTS (SELECT 1 FROM reportes_solucion WHERE incidencia_id=? AND ip=?)`,
+      [incidenciaId,ip,nombre,incidenciaId,incidenciaId,ip]);
+    if (!inserted.changes) {
+      const current = await getAsync('SELECT estado FROM incidencias WHERE id=?',[incidenciaId]);
+      if (current?.estado !== 'activa') return res.status(409).json({error:'Esta incidencia ya no está pendiente'});
+      return res.status(400).json({error:'Ya has reportado esto antes'});
+    }
 
     await recordActivity({ eventType: 'voto_solucion_recibido', eventGroup: 'resolucion', actorType: 'citizen', incidenciaId });
 
-    if (esAutor) {
-      // El código único coincide, marcar como solucionada inmediatamente
-      await new Promise((resolve, reject) => {
-        db.run('UPDATE incidencias SET estado = ?, fecha_solucion = datetime("now", "localtime") WHERE id = ?', ['solucionada', incidenciaId], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-
-      await recordActivity({ eventType: 'incidencia_resuelta_por_autor', eventGroup: 'resolucion', actorType: 'citizen', incidenciaId });
-
-      return res.json({
-        solucionada: true,
-        reportes_solucion: 1,
-        esAutor: true
-      });
-    } else {
-      // Procesar reporte de solución sin código único
-      const resultado = await procesarReporteSolucion(incidenciaId);
-
-      return res.json({
-        solucionada: resultado.solucionada,
-        reportes_solucion: resultado.reportes_solucion,
-        mensaje: resultado.solucionada ? 'La incidencia ha sido marcada como solucionada' : 'Reporte de solución registrado, pero la incidencia aún no se ha marcado como solucionada'
-      });
-    }
+    // Procesar reporte de solución sin código único (reglas de umbral existentes).
+    const resultado = await procesarReporteSolucion(incidenciaId);
+    return res.json({
+      solucionada: resultado.solucionada,
+      reportes_solucion: resultado.reportes_solucion,
+      mensaje: resultado.solucionada ? 'La incidencia ha sido marcada como solucionada' : 'Reporte de solución registrado, pero la incidencia aún no se ha marcado como solucionada'
+    });
   } catch (error) {
     console.error('Error al procesar la solicitud:', error);
     res.status(400).json({ error: error.message });
@@ -1069,19 +1064,16 @@ async function procesarReporteSolucion(incidenciaId) {
     });
   });
 
-  // Si hay suficientes reportes, marcar la incidencia como solucionada
+  // Preserve the established threshold; only the first successful transition records its origin.
   if (count >= reportesNecesarios) {
-    await new Promise((resolve, reject) => {
-      db.run('UPDATE incidencias SET estado = ?, fecha_solucion = datetime("now", "localtime") WHERE id = ?', ['solucionada', incidenciaId], (err) => {
-        if (err) reject(err);
-        else resolve();
-      });
-    });
-    await recordActivity({ eventType: 'incidencia_resuelta_por_votos', eventGroup: 'resolucion', actorType: 'system', incidenciaId, metadata: { votos: count } });
-    return { solucionada: true, reportes_solucion: count };
-  } else {
-    return { solucionada: false, reportes_solucion: count };
+    const closed = await runAsync(`UPDATE incidencias SET estado='solucionada',fecha_solucion=datetime('now','localtime'),cierre_origen='votos' WHERE id=? AND estado='activa'`,[incidenciaId]);
+    if (closed.changes) {
+      await recordActivity({ eventType: 'incidencia_resuelta_por_votos', eventGroup: 'resolucion', actorType: 'system', incidenciaId, metadata: { votos: count } });
+      return { solucionada:true, reportes_solucion:count };
+    }
   }
+  const current=await getAsync('SELECT estado FROM incidencias WHERE id=?',[incidenciaId]);
+  return { solucionada:current?.estado==='solucionada',reportes_solucion:count };
 }
 
 // Reportar incidencia como contenido inadecuado o spam
@@ -1130,7 +1122,7 @@ router.post('/:id/inadecuado', reporteLimiter, async (req, res) => {
     // Si hay 3 o más reportes, marcar la incidencia como spam
     if (count >= 3) {
       await new Promise((resolve, reject) => {
-        db.run('UPDATE incidencias SET estado = ?, fecha_spam = datetime("now", "localtime") WHERE id = ?', ['spam', incidenciaId], (err) => {
+        db.run('UPDATE incidencias SET estado = ?, fecha_spam = datetime("now", "localtime"), cierre_origen = NULL WHERE id = ?', ['spam', incidenciaId], (err) => {
           if (err) reject(err);
           else resolve();
         });

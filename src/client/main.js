@@ -12,8 +12,22 @@ import { loadRuntimeConfig } from './utils/runtimeConfig'
 import { prepareDomainMigration } from './utils/domainMigration'
 
 async function bootstrap() {
-  const shouldContinue = prepareDomainMigration(import.meta.env.VITE_LEGACY_ORIGIN)
-  if (!shouldContinue) return
+  // El token de correo nunca entra en el router, Analytics ni almacenamiento.
+  const esComprobarCorreo = /^\/comprobar\/?$/.test(location.pathname)
+  const esEnlaceCorreo = esComprobarCorreo || /^\/notificaciones\/?$/.test(location.pathname);
+  let enlaceCorreo = null
+  if (esEnlaceCorreo) {
+    const fragment = new URLSearchParams(location.hash.slice(1))
+    enlaceCorreo = esComprobarCorreo
+      ? { choice: fragment.get('choice') || '', token: fragment.get('token') || '' }
+      : { action: fragment.get('action') || '', token: fragment.get('token') || '' }
+    history.replaceState(history.state, '', location.pathname)
+    // Otro enlace de correo puede abrirse en la misma pestaña con solo cambiar el fragmento.
+    window.addEventListener('hashchange', () => { if (location.hash) location.reload() })
+  } else {
+    const shouldContinue = prepareDomainMigration(import.meta.env.VITE_LEGACY_ORIGIN)
+    if (!shouldContinue) return
+  }
 
   const [{ default: App }, { default: routes }] = await Promise.all([
     import('./App.vue'),
@@ -44,6 +58,14 @@ async function bootstrap() {
     }
   }
   })
+
+  if (esEnlaceCorreo) {
+    const { default: PaginaCorreo } = esComprobarCorreo
+      ? await import('./components/ComprobarIncidencia.vue')
+      : await import('./components/NotificacionesCorreo.vue')
+    createApp(PaginaCorreo, enlaceCorreo).use(vuetify).mount('#app')
+    return
+  }
 
   const router = createRouter({
     history: createWebHistory(),

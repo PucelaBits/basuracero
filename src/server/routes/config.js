@@ -1,6 +1,7 @@
 const express = require('express');
 const { getPublicSettings } = require('../admin/settings');
 
+const { publicNotificationSettings } = require('../notifications/config');
 const router = express.Router();
 
 router.get('/', async (_req, res, next) => {
@@ -8,6 +9,7 @@ router.get('/', async (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ...(await getPublicSettings()),
+      ...publicNotificationSettings(),
       CARTO_API_KEY: String(process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim()
     });
   } catch (error) {

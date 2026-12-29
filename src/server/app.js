@@ -6,6 +6,7 @@ const rateLimit = require('express-rate-limit');
 const incidenciasRoutes = require('./routes/incidencias');
 const rssRoutes = require('./routes/rss');
 const configRoutes = require('./routes/config');
+const { publicRoutes: notificationPublicRoutes } = require('./notifications/routes');
 const db = require('./config/database');
 const { buildCategoryMeta, slugifyTipo } = require('./utils/tipoRoutes');
 const { isAdminEnabled } = require('./admin/activation');
@@ -310,6 +311,8 @@ async function createApp({ logger = console } = {}) {
 
   app.use('/api/incidencias', incidenciasRoutes);
   app.use('/api/config', configRoutes);
+  app.use('/api/notificaciones', notificationPublicRoutes());
+  app.use('/internal/notifications', (_req,res)=>res.sendStatus(404));
   app.use('/api/rss', rssRoutes);
 
   function renderIncidenciaMeta(req, res) {
@@ -418,6 +421,7 @@ async function createApp({ logger = console } = {}) {
       }
     });
   });
+  app.get(['/notificaciones','/comprobar'], (_req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');next();});
   app.get('*', dynamicPageLimiter, async (_req, res, next) => {
     try {
       const settings = await getAppSettings();

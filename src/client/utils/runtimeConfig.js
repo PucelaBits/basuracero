@@ -2,6 +2,11 @@ let runtimeConfig = null
 
 function buildDefaults() {
   return {
+    NOTIFICATIONS_ENABLED: false,
+    NOTIFICATIONS_PRIVACY_CONTROLLER: '',
+    NOTIFICATIONS_PRIVACY_CONTACT: '',
+    NOTIFICATIONS_PRIVACY_PROVIDER: '',
+    NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO: '',
     APP_NAME: import.meta.env.VITE_APP_NAME || 'Basura Cero',
     APP_SUBTITLE: import.meta.env.VITE_APP_SUBTITLE || 'Pucela',
     APP_DESCRIPTION: import.meta.env.VITE_APP_DESCRIPTION || 'Sistema colaborativo de incidencias urbanas',

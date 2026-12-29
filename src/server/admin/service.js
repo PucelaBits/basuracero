@@ -621,9 +621,9 @@ async function updateIncidenciaState(incidenciaId, nextState, actingAdminId) {
   }
 
   const updates = {
-    activa: `UPDATE incidencias SET estado = 'activa', fecha_solucion = NULL, fecha_spam = NULL WHERE id = ?`,
-    solucionada: `UPDATE incidencias SET estado = 'solucionada', fecha_solucion = datetime('now', 'localtime') WHERE id = ?`,
-    spam: `UPDATE incidencias SET estado = 'spam', fecha_spam = datetime('now', 'localtime') WHERE id = ?`
+    activa: `UPDATE incidencias SET estado = 'activa', fecha_solucion = NULL, fecha_spam = NULL, cierre_origen = NULL WHERE id = ?`,
+    solucionada: `UPDATE incidencias SET estado = 'solucionada', fecha_solucion = datetime('now', 'localtime'), cierre_origen = CASE WHEN estado = 'solucionada' THEN cierre_origen ELSE 'admin' END WHERE id = ?`,
+    spam: `UPDATE incidencias SET estado = 'spam', fecha_spam = datetime('now', 'localtime'), cierre_origen = NULL WHERE id = ?`
   };
 
   if (!updates[nextState]) {
@@ -769,6 +769,7 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
          direccion = ?,
          direccion_json = ?,
          barrio = ?,
+         cierre_origen = CASE WHEN ? = 'solucionada' THEN CASE WHEN estado = 'solucionada' THEN cierre_origen ELSE 'admin' END ELSE NULL END,
          estado = ?,
          fecha_solucion = ?,
          fecha_spam = ?
@@ -783,6 +784,7 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
       resolvedDireccion,
       resolvedDireccionJson,
       resolvedBarrio,
+      nextEstado,
       nextEstado,
       fechaSolucion,
       fechaSpam,
@@ -888,6 +890,7 @@ async function clearSolutionReports(incidenciaId, actingAdminId) {
   await run(
     `UPDATE incidencias
      SET estado = 'activa',
+         cierre_origen = NULL,
          fecha_solucion = NULL
      WHERE id = ? AND estado = 'solucionada'`,
     [incidenciaId]
@@ -1149,21 +1152,25 @@ async function executeOldSolvable({ days, votes, incidenciaIds }, actingAdminId)
     }
   }
 
+  const actuallyClosed = [];
   for (const candidate of selectedCandidates) {
-    await run(
+    const closed = await run(
       `UPDATE incidencias
        SET estado = 'solucionada',
+           cierre_origen = 'admin',
            fecha_solucion = datetime('now', 'localtime')
-       WHERE id = ?`,
+       WHERE id = ? AND estado = 'activa'`,
       [candidate.id]
     );
+    if (!closed.changes) continue;
+    actuallyClosed.push(candidate);
     await createAuditLog(actingAdminId, 'auto_solve_old_incidencia', 'incidencia', candidate.id, candidate, {
       ...candidate,
       estado: 'solucionada'
     });
   }
 
-  return selectedCandidates;
+  return actuallyClosed;
 }
 
 async function getPendingSolutionIncidencias() {

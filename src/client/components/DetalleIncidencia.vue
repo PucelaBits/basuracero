@@ -131,6 +131,14 @@
               </div>
             </v-col>
           </v-row>
+          <v-row v-if="incidencia.ultima_comprobacion_pendiente && incidencia.estado !== 'spam'" align="center" class="mt-1">
+            <v-col cols="auto">
+              <div class="d-flex align-center text-caption text--secondary">
+                <v-icon small class="mr-2">mdi-clock-outline</v-icon>
+                <span>Se ha indicado que sigue pendiente {{ formatDate(incidencia.ultima_comprobacion_pendiente) }}</span>
+              </div>
+            </v-col>
+          </v-row>
           <v-row v-if="incidencia.reportes_solucion > 0 && incidencia.estado !== 'spam'" align="center" class="mt-1">
             <v-col cols="auto">
               <div class="d-flex align-center text-caption">
@@ -231,6 +239,8 @@
             </p>
             <p class="mt-4">Cuando se haya {{ textoEstadoSolucionado.toLowerCase() }} vuelve e indicalo con <v-icon left>mdi-check-circle</v-icon> <strong>{{ textoBotonResolver }}</strong></p>
             <p class="mt-4">Fácil y rápido, usa los botones de parte inferior</p>
+            <p v-if="notificationStatus === 'queued'" class="mt-4 text-caption">Te avisaremos por correo solo si hay novedades o si sigue pendiente.</p>
+            <p v-else-if="notificationStatus === 'failed'" class="mt-4 text-caption">El aviso se ha publicado, pero no se ha podido activar el correo.</p>
           </v-card-text>
           <v-card-actions>
             <v-spacer></v-spacer>
@@ -441,6 +451,7 @@ export default {
     const captchaSolutionInadecuado = ref(null);
     const captchaWidgetInadecuado = ref(null);
     const mostrarDialogoExito = ref(false);
+    const notificationStatus = computed(() => (runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true') ? route.query.notificationStatus : undefined);
     const imagenSeleccionadaIndex = ref(0);
     const snackbar = ref(false);
     const snackbarText = ref('');
@@ -742,6 +753,12 @@ export default {
       }
 
       cargarNombreGuardado();
+      if (route.query.confirmarSolucion === 'true' && Number(route.params.id) === Number(props.incidencia.id)) {
+        const query = { ...route.query }
+        delete query.confirmarSolucion
+        router.replace({ query })
+        if (props.incidencia.estado === 'activa') mostrarDialogoConfirmacion.value = true
+      }
     });
 
     onUnmounted(() => {
@@ -916,6 +933,7 @@ export default {
       friendlyCaptchaSiteKey,
       geoLink,
       mostrarDialogoExito,
+      notificationStatus,
       cerrarDialogoExito,
       clickGeoLink,
       imagenSeleccionadaIndex,

@@ -17,7 +17,7 @@ function borrarReportesSolucion(incidenciaId) {
         console.log(`Se han borrado ${this.changes} reportes de solución.`);
 
         // Actualizar el estado de la incidencia si estaba marcada como solucionada
-        db.run('UPDATE incidencias SET estado = "activa", fecha_solucion = NULL WHERE id = ? AND estado = "solucionada"', [incidenciaId], function(err) {
+        db.run('UPDATE incidencias SET estado = "activa", fecha_solucion = NULL, cierre_origen = NULL WHERE id = ? AND estado = "solucionada"', [incidenciaId], function(err) {
           if (err) {
             db.run('ROLLBACK');
             reject(`Error al actualizar el estado de la incidencia: ${err.message}`);

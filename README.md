@@ -207,3 +207,7 @@ Las contribuciones son bienvenidas. Puedes [abrir un issue](https://github.com/P
 El código está licenciado bajo [AGPL v3](https://www.gnu.org/licenses/agpl-3.0.html). Si lo reutilizas o modificas debes mantener la licencia, enlazar al código fuente original y publicar el código modificado bajo la misma licencia cuando ofrezcas el software como servicio.
 
 La licencia del contenido publicado en cada instancia puede configurarse como un enlace público desde el panel de administración.
+
+## Recordatorios opcionales por correo
+
+Si lo habilitas, la persona que publica una incidencia puede recibir sus avisos sin crear una cuenta. El correo es voluntario, no se verifica al publicar ni forma parte de los datos públicos. Solo se usa cuando se producen novedades o el aviso sigue pendiente. La función está desactivada por defecto. Consulta [cómo configurar el transporte y la privacidad](docs/notifications.md), con n8n o el worker SMTP opcional.

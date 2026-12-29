@@ -411,11 +411,15 @@
       <v-icon size="x-large">mdi-plus</v-icon>
     </v-btn>
 
-    <v-dialog v-model="mostrarFormulario" max-width="600px" class="dialog-sobre-boton">
+    <v-dialog v-model="mostrarFormulario" :close-on-back="$route.query.privacidadCorreo !== '1'" max-width="600px" class="dialog-sobre-boton">
       <ReportarIncidencia 
         v-model="mostrarFormulario"
         :ubicacionSeleccionada="ubicacionSeleccionada"
         :datosFormulario="datosFormulario"
+        :correo-temporal="correoTemporal"
+        :correo-temporal-consentido="correoTemporalConsentido"
+        @actualizar-consentimiento-correo="correoTemporalConsentido = $event"
+        @actualizar-correo="correoTemporal = $event"
         :etiqueta-inicial="etiquetaSeleccionada"
         :todasLasIncidencias="todasLasIncidencias"
         @incidencia-creada="incidenciaCreada"
@@ -880,6 +884,8 @@ export default {
       drawer.value = false // Cerrar el drawer después de la navegación
     }
 
+    const correoTemporal = ref('')
+    const correoTemporalConsentido = ref(false)
     const datosFormulario = ref({
       tipo_id: '',
       descripcion: '',
@@ -904,7 +910,9 @@ export default {
       };
     };
 
-    const incidenciaCreada = (id) => {
+    const incidenciaCreada = (id, notificationStatus) => {
+      correoTemporal.value = ''
+      correoTemporalConsentido.value = false
       obtenerIncidencias(currentPage.value, true);
       obtenerTodasLasIncidencias(true);
       ultimaActualizacionLocal.value = Date.now();
@@ -914,7 +922,7 @@ export default {
       router.push({ 
         name: 'DetalleIncidencia', 
         params: { id: id },
-        query: { mostrarDialogoExito: 'true' }
+        query: { mostrarDialogoExito: 'true', ...(['queued', 'failed'].includes(notificationStatus) ? { notificationStatus } : {}) }
       });
       
       reiniciarDatosFormulario();
@@ -1093,7 +1101,11 @@ export default {
     const abrirDetalleIncidencia = (incidencia) => {
       incidenciaSeleccionada.value = incidencia;
       mostrarDetalleIncidencia.value = true;
-      router.push({ name: 'DetalleIncidencia', params: { id: incidencia.id } });
+      // Al entrar directamente al aviso, conservar la instrucción exclusivamente visual
+      // de abrir el diálogo de comprobación (o de éxito) hasta que el detalle la procese.
+      if (route.name !== 'DetalleIncidencia' || Number(route.params.id) !== Number(incidencia.id)) {
+        router.push({ name: 'DetalleIncidencia', params: { id: incidencia.id } });
+      }
     }
 
     const abrirDetalleIncidenciaPorId = async (id) => {
@@ -1447,6 +1459,8 @@ export default {
       mostrarRanking,
       abrirRanking,
       datosFormulario,
+      correoTemporal,
+      correoTemporalConsentido,
       actualizarDatosFormulario,
       abrirFormularioIncidencia,
       tieneIncidenciasUsuario,

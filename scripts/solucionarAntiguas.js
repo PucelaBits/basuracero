@@ -225,8 +225,8 @@ async function main() {
 
     const updateQuery = `
       UPDATE incidencias 
-      SET estado = 'solucionada', fecha_solucion = datetime('now', 'localtime')
-      WHERE id = ?
+      SET estado = 'solucionada', fecha_solucion = datetime('now', 'localtime'), cierre_origen = 'admin'
+      WHERE id = ? AND estado = 'activa'
     `;
 
     let procesadas = 0;
@@ -234,12 +234,13 @@ async function main() {
 
     for (const inc of incidencias) {
       try {
-        await new Promise((resolve, reject) => {
+        const changed = await new Promise((resolve, reject) => {
           db.run(updateQuery, [inc.id], function(err) {
             if (err) reject(err);
-            else resolve();
+            else resolve(this.changes);
           });
         });
+        if (!changed) continue;
         
         console.log(`✅ ID ${inc.id} marcada como solucionada`);
         procesadas++;
