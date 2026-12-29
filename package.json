@@ -68,7 +68,7 @@
     "ip-address": "10.7.4",
     "postcss": "8.5.23",
     "qs": "^6.17.1",
-    "tar": "8.0.5",
+    "tar": "8.1.6",
     "minimatch": "^11.0.10",
     "path-to-regexp": "0.1.13",
     "@eslint/eslintrc": {
