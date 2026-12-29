@@ -390,7 +390,7 @@ router.post('/', crearIncidenciaLimiter, (req, res) => {
                   return;
                 }
                 await recordActivity({ eventType: 'incidencia_creada', eventGroup: 'incidencias', actorType: 'citizen', incidenciaId });
-                const notificationStatus = await queueReportNotification({ incidenceId: incidenciaId, email: req.body.notificationEmail, ownerCode: codigoUnico, requester: ip });
+                const notificationStatus = await queueReportNotification({ incidenceId: incidenciaId, email: req.body.notificationEmail, ownerCode: codigoUnico, requester: ip, consentVersion: req.body.notificationConsentVersion });
                 res.json({ id: incidenciaId, codigoUnico: codigoUnico, ...(notificationStatus !== 'skipped' ? { notificationStatus } : {}) });
               });
             })

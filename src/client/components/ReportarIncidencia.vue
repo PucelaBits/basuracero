@@ -253,8 +253,9 @@
                 <template v-slot:prepend><v-icon>mdi-email-outline</v-icon></template>
               </v-text-field>
               <p class="text-caption text-medium-emphasis ml-10 mb-2" style="line-height: 1.4;">
-                Recibe avisos sobre esta incidencia y conserva la opción de gestionarla más adelante. Tu correo no será público.
-                <a ref="enlacePrivacidad" href="#privacidad-correo" @click.prevent="abrirPrivacidad"
+                <template v-if="recordatorioAdicionalHabilitado">Recibe avisos de esta incidencia y un recordatorio más si sigue pendiente. Conserva la opción de gestionarla más adelante. Tu correo no será público.</template>
+                <template v-else>Recibe avisos sobre esta incidencia y conserva la opción de gestionarla más adelante. Tu correo no será público.</template>
+                {{ ' ' }}<a ref="enlacePrivacidad" href="#privacidad-correo" @click.prevent="abrirPrivacidad"
                    style="color: rgb(var(--v-theme-primary)); text-decoration: underline;">Cómo usamos tu correo</a>
               </p>
               <div v-if="correoNotificaciones && !correoConsentido" class="ml-10 mb-3">
@@ -266,6 +267,7 @@
                   <v-card-title id="privacidad-correo-titulo" class="text-wrap">Cómo usamos tu correo</v-card-title>
                   <v-card-text>
                     <p>{{ privacidadController }} es la responsable de tus datos. Usaremos tu correo con tu consentimiento para avisarte y facilitar futuras gestiones de esta incidencia. No será público. Lo conservaremos mientras exista la incidencia, salvo que lo elimines.</p>
+                    <p v-if="recordatorioAdicionalHabilitado" class="mt-3">Como máximo recibirás cuatro avisos: novedades, recordatorio y cierre, más un único recordatorio adicional si sigue pendiente, al menos 30 días después del anterior.</p>
                     <p class="mt-3">Desde el enlace de cada correo podrás cancelar los avisos o eliminar tu correo. También puedes escribir a <a :href="`mailto:${privacidadContact}`" style="overflow-wrap: anywhere;">{{ privacidadContact }}</a>, indicando qué incidencia es.</p>
                     <p class="mt-3">También puedes solicitar el acceso, rectificación o supresión de tus datos, limitar u oponerte a su uso, pedir su portabilidad o reclamar ante la <a href="https://www.aepd.es/" target="_blank" rel="noopener noreferrer">AEPD</a>.</p>
                     <details v-if="privacidadAdditionalInfo" class="mt-3 text-caption"><summary>Más información sobre privacidad</summary><p class="mt-2">Para enviar los avisos usamos un servicio de correo. El mensaje puede incluir el tipo, calle, nombre o apodo y foto ya públicos.</p><p class="mt-2">{{ privacidadAdditionalInfo }}</p></details>
@@ -483,6 +485,7 @@ export default {
     const reconocimientoVozDisponible = ref(false)
     let reconocimientoVoz = null
     const notificacionesHabilitadas = runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true'
+    const recordatorioAdicionalHabilitado = notificacionesHabilitadas && (runtimeConfig.NOTIFICATIONS_MANUAL_ENABLED === true || runtimeConfig.NOTIFICATIONS_MANUAL_ENABLED === 'true') && runtimeConfig.NOTIFICATIONS_MANUAL_CONSENT_VERSION === 'v5-manual-extra'
     const privacidadController = runtimeConfig.NOTIFICATIONS_PRIVACY_CONTROLLER
     const privacidadContact = runtimeConfig.NOTIFICATIONS_PRIVACY_CONTACT
     const privacidadAdditionalInfo = runtimeConfig.NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO
@@ -761,6 +764,7 @@ export default {
         }
         if (notificacionesHabilitadas && correoConsentido.value && correoNotificaciones.value?.trim()) {
           formData.append('notificationEmail', correoNotificaciones.value.trim())
+          if (recordatorioAdicionalHabilitado) formData.append('notificationConsentVersion', 'v5-manual-extra')
         }
         formData.append('direccion', direccion.value)
         formData.append('frc-captcha-solution', captchaSolution.value)
@@ -1064,6 +1068,7 @@ export default {
       recordarNombre,
       cambiarRecordar,
       notificacionesHabilitadas,
+      recordatorioAdicionalHabilitado,
       correoNotificaciones,
       correoConsentido,
       correoEditado,

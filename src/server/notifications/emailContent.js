@@ -47,15 +47,15 @@ function incidentContext(row,images,config) {
   };
 }
 
-function notificationEmail({kind,context,links,config}) {
+function notificationEmail({kind,context,links,config,ageDays}) {
   const name=context.name?`${context.name}, `:'';
-  const prefix=kind==='event'?'¿ya se ha resuelto tu aviso':kind==='reminder'?'¿sigue pendiente tu aviso':'tu aviso';
+  const prefix=kind==='event'?'¿ya se ha resuelto tu aviso':['reminder','manual'].includes(kind)?'¿sigue pendiente tu aviso':'tu aviso';
   const end=kind==='closure'?' figura resuelto':'?';
   const lead=name+(!name?prefix.replace(/^¿?\p{L}/u,x=>x.toUpperCase()):prefix);
   const suffix=context.street?` en ${truncate(context.street,Math.max(5,68-Array.from(lead+end+' en ').length))}`:'';
   const subject=lead+suffix+end;
-  const titles={event:'¿Se ha solucionado tu incidencia?',reminder:'¿Sigue ahí tu aviso?',closure:'Tu aviso se ha marcado como resuelto'};
-  const intro=kind==='reminder'?'Han pasado 7 días desde que publicaste el aviso. Si has pasado por allí, ¿puedes comprobarlo?':kind==='closure'?'Si has pasado por allí, ¿puedes confirmar cómo está?':'Alguien ha indicado que tu incidencia se ha solucionado. Si has pasado por allí, ¿puedes comprobarlo?';
+  const titles={event:'¿Se ha solucionado tu incidencia?',reminder:'¿Sigue ahí tu aviso?',manual:'¿Sigue ahí tu aviso?',closure:'Tu aviso se ha marcado como resuelto'};
+  const intro=kind==='manual'?`Han pasado ${Number.isSafeInteger(ageDays)&&ageDays>=0?ageDays:0} días desde que publicaste el aviso. Si has pasado por allí, ¿puedes comprobarlo?`:kind==='reminder'?'Han pasado 7 días desde que publicaste el aviso. Si has pasado por allí, ¿puedes comprobarlo?':kind==='closure'?'Si has pasado por allí, ¿puedes confirmar cómo está?':'Alguien ha indicado que tu incidencia se ha solucionado. Si has pasado por allí, ¿puedes comprobarlo?';
   const footer='¿No has creado este aviso o no quieres recibir más correos?';
   const text=`${kind==='closure'?titles.closure+'\n\n':''}${intro}\n\n${context.type}\n${context.location}\n${context.photo?`Foto pública: ${context.photo}\n`:''}\nSí, ya se solucionó: ${links.yes}\nNo, sigue ahí: ${links.no}\n\nVer aviso: ${links.incident}\n\n${footer} Cancela las notificaciones aquí: ${links.cancel}`;
   const color=config.primaryColor||'#4b3481';const brand=escapeHtml(config.appName||'Basura Cero');

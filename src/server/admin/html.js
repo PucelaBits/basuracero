@@ -4127,7 +4127,66 @@ function getExternalReportLabel(currentAdmin = {}) {
   return `Avisos a ${recipient}`;
 }
 
-function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, csrfToken }) {
+const notificationReasonLabels = {
+  eligible: 'Elegible', 'not-found': 'No existe', 'not-open': 'No está abierta',
+  'no-contact': 'Sin correo', 'not-active': 'Avisos no activos', 'no-consent': 'Sin permiso adicional',
+  'no-accepted-reminder': 'Sin recordatorio previo aceptado', cooldown: 'No se ha cumplido el plazo mínimo',
+  'automatic-priority': 'Otro aviso prioritario pendiente', 'already-programmed': 'Ya programado o procesado',
+  'manual-disabled': 'Recordatorios adicionales desactivados', 'excluded-preview': 'Excluida en la revisión',
+  'queue-capacity': 'Cola sin capacidad suficiente', queued: 'Programados'
+};
+function notificationStatusLabel(summary, incidentState) {
+  if (!summary) return 'Avisos no disponibles';
+  if (!summary.hasEmail) return 'Sin correo';
+  if (summary.state === 'active' && summary.active) return incidentState === 'solucionada' ? 'Cierre pendiente' : 'Avisos activos';
+  if (['opt-out', 'admin-stop'].includes(summary.stoppedReason)) return 'Avisos cancelados';
+  if (['closed', 'owner-closed'].includes(summary.stoppedReason)) return 'Seguimiento finalizado';
+  if (summary.stoppedReason === 'not-public') return 'Avisos no activos';
+  if (!summary.active && (!summary.stoppedReason || summary.stoppedReason === 'unknown')) return 'Motivo no registrado';
+  return summary.active ? 'Avisos activos' : 'Avisos no activos';
+}
+function notificationDate(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return formatDateTime(value < 1e12 ? value * 1000 : value);
+  return value == null ? 'No registrada' : formatDateTime(value);
+}
+function renderNotificationDetail(summary, incidenceId, incidentState) {
+  if (!summary) return '';
+  const kindLabels = { event: 'Primer aviso', reminder: 'Recordatorio', closure: 'Cierre', manual: 'Recordatorio adicional' };
+  const stateLabels = { pending: 'Programado', claimed: 'En proceso', sent: 'Aceptado por el servicio', unknown: 'No confirmado', skipped: 'Omitido', failed: 'No aceptado' };
+  const history = (summary.history || []).filter(job => kindLabels[job.kind]);
+  const base = `/admin/incidencias/${incidenceId}/notificaciones`;
+  const actionForm = (action, label, confirmation, input = '') => `<form method="post" action="${base}/${action}" class="stack"><input type="hidden" name="confirm" value="1">${input}<button type="submit" onclick="return window.confirm('${escapeAttr(confirmation)}')">${label}</button></form>`;
+  return `<section class="subtle-panel" style="margin-bottom:18px"><h2>Avisos por correo</h2>
+    <p><strong>${escapeHtml(notificationStatusLabel(summary, incidentState))}</strong> · ${summary.manualConsent ? 'Con permiso adicional' : 'Sin permiso adicional'}</p>
+    ${summary.hasEmail ? `<p class="small">Alta: ${notificationDate(summary.createdAt)} · Último envío conocido: ${notificationDate(summary.lastSentAt)}</p>` : ''}
+    ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : '<p class="small">No hay historial registrado.</p>'}
+    <p class="small">${escapeHtml(notificationReasonLabels[summary.manualReason] || 'Elegibilidad no registrada')}</p>
+    ${summary.hasEmail ? `<div class="stack" style="display:grid;gap:12px">
+      ${summary.manualEligible ? `<form method="post" action="${base}/manual"><button type="submit">Revisar recordatorio adicional</button></form>` : ''}
+      ${summary.active ? actionForm('cancelar','Cancelar avisos','¿Cancelar los avisos sin eliminar el correo?') : ''}
+      ${actionForm('eliminar','Eliminar correo','¿Eliminar el correo y el historial de envíos sin borrar la incidencia?')}
+      <details><summary>Cotejar y eliminar correo</summary><p class="small">Introduce la dirección indicada por la persona. No se mostrará el correo almacenado.</p>${actionForm('cotejar-y-eliminar','Cotejar y eliminar','¿Eliminar el correo solo si coincide?','<label>Correo indicado<input name="email" type="email" maxlength="254" autocomplete="off" required></label>')}</details>
+    </div>` : ''}
+    </section>`;
+}
+function renderNotificationBatchPage({ currentAdmin, csrfToken, preview, batchId, result, dailyLimit = 10 }) {
+  const counts = (preview || result)?.counts || {};
+  const eligible = Array.isArray(preview?.eligibleIds) ? preview.eligibleIds.length : 0;
+  const capacity = (preview || result)?.capacity;
+  const available = typeof capacity === 'number' ? capacity : Number(capacity?.available ?? capacity?.remaining);
+  const countRows = Object.entries(counts).filter(([key, count]) => notificationReasonLabels[key] && Number.isSafeInteger(count) && count > 0);
+  return renderAdminSectionLayout({ currentAdmin, csrfToken, title: preview ? 'Revisar recordatorios' : 'Resultado de programación', eyebrow:'Incidencias', activeNav:'incidencias', content:`
+    <section class="subtle-panel"><h2>${preview ? `${preview.selected} seleccionadas · ${eligible} elegibles · ${preview.selected - eligible} excluidas` : `${result.queued || 0} programados · ${Math.max(0, result.selected - (result.queued || 0))} no programados`}</h2>
+      ${countRows.length ? `<ul>${countRows.map(([key,count])=>`<li>${count} · ${notificationReasonLabels[key]}</li>`).join('')}</ul>` : ''}
+      ${Number.isFinite(available) ? `<p>Capacidad disponible de la cola: ${available}.</p>` : ''}
+      <p>Se enviarán de forma escalonada, con un máximo de ${dailyLimit} recordatorios adicionales al día. Si la incidencia se resuelve o se cancelan los avisos antes, no se enviarán.</p>
+      ${preview && eligible ? `<p class="small">Plazo mínimo orientativo: ${Math.ceil(eligible/dailyLimit)} día(s). Puede tardar más según la capacidad y prioridad de los avisos.</p>` : ''}
+      ${preview && preview.canConfirm && eligible && batchId ? `<form method="post" action="/admin/incidencias/notificaciones/lote/confirm"><input type="hidden" name="batchId" value="${escapeAttr(batchId)}"><button type="submit">Programar ${eligible} recordatorios</button></form>` : preview ? '<p>No se puede confirmar esta selección. Reduce el grupo o revisa los motivos.</p>' : ''}
+      <p style="margin-top:12px"><a class="button-link button-ghost" href="/admin/incidencias">Volver al listado</a></p>
+    </section>` });
+}
+
+function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, csrfToken, notificationSummary }) {
   const externalReportLabel = getExternalReportLabel(currentAdmin);
   const cartoTileUrl = JSON.stringify(getCartoTileUrl());
   const images = incidencia.images || [];
@@ -4212,6 +4271,7 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
           </div>
         </div>
       </div>
+      ${currentAdmin.role === 'administrator' ? renderNotificationDetail(notificationSummary, incidencia.id, incidencia.estado) : ''}
       <section class="detail-grid" style="margin-bottom:18px">
         <div class="subtle-panel photo-stack">
           <div class="detail-section-heading">
@@ -4670,7 +4730,7 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
   });
 }
 
-function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, filters, isExternalReportingEnabled = false, csrfToken }) {
+function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, filters, isExternalReportingEnabled = false, csrfToken, notificationSummaries = {}, eligibleCount = 0, matchedCount = incidencias.length, batchLimit = 250 }) {
   const canRunBulk = currentAdmin.role === 'administrator';
   const externalReportLabel = getExternalReportLabel(currentAdmin);
   const tableColumnCount = (canRunBulk ? 1 : 0) + 7 + (isExternalReportingEnabled ? 1 : 0);
@@ -4681,6 +4741,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
     if (filters.estado) params.set('estado', filters.estado);
     if (filters.tipoId) params.set('tipoId', filters.tipoId);
     if (filters.withSolutionReports === '1') params.set('withSolutionReports', '1');
+    if (canRunBulk && filters.notification) params.set('notification', filters.notification);
     params.set('sortBy', sortBy);
     params.set('sortDir', nextDir);
     return `/admin/incidencias?${params.toString()}`;
@@ -4693,7 +4754,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
   const rows = incidencias.length
     ? incidencias.map((incidencia) => `
       <tr>
-        ${canRunBulk ? `<td class="ops-checkbox"><input type="checkbox" class="row-check" name="selectedIds" value="${incidencia.id}"></td>` : ''}
+        ${canRunBulk ? `<td class="ops-checkbox"><input type="checkbox" class="row-check" name="selectedIds" value="${incidencia.id}"${notificationSummaries[incidencia.id]?.manualEligible ? ' data-notification-eligible="true"' : ''}></td>` : ''}
         <td>${incidencia.imageUrl ? `<a href="/admin/incidencias/${incidencia.id}"><img class="ops-thumb" src="${escapeAttr(incidencia.imageUrl)}" alt="Foto de la incidencia ${incidencia.id}"></a>` : '<div class="ops-thumb"></div>'}</td>
         <td>
           <div class="ops-title">
@@ -4703,7 +4764,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
           </div>
         </td>
         <td>${renderTipoBadge(incidencia.tipo, incidencia.tipo_icono, true)}</td>
-        <td><span class="status-chip">${escapeHtml(incidencia.estado || 'Sin estado')}</span></td>
+        <td><span class="status-chip">${escapeHtml(incidencia.estado || 'Sin estado')}</span>${canRunBulk ? `<div class="small">${escapeHtml(notificationStatusLabel(notificationSummaries[incidencia.id], incidencia.estado))}</div>` : ''}</td>
         <td>${escapeHtml(incidencia.barrio || 'Sin barrio')}</td>
         ${isExternalReportingEnabled ? `<td>${incidencia.avisos_ayuntamiento || 0}</td>` : ''}
         <td>${incidencia.reportes_solucion || 0}</td>
@@ -4716,7 +4777,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
     ? incidencias.map((incidencia) => `
       <article class="ops-mobile-item">
         ${canRunBulk ? `<label class="ops-mobile-check-target" aria-label="Seleccionar incidencia ${incidencia.id}">
-          <input class="ops-mobile-check" type="checkbox" name="selectedIds" value="${incidencia.id}">
+          <input class="ops-mobile-check" type="checkbox" name="selectedIds" value="${incidencia.id}"${notificationSummaries[incidencia.id]?.manualEligible ? ' data-notification-eligible="true"' : ''}>
         </label>` : ''}
         ${incidencia.imageUrl ? `<img class="ops-mobile-thumb" src="${escapeAttr(incidencia.imageUrl)}" alt="Foto de la incidencia ${incidencia.id}">` : '<div class="ops-mobile-thumb"></div>'}
         <div class="ops-mobile-body">
@@ -4727,6 +4788,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
           <div class="ops-mobile-meta">
             <span>${renderTipoBadge(incidencia.tipo, incidencia.tipo_icono, true)}</span>
             <span class="status-chip">${escapeHtml(incidencia.estado || 'Sin estado')}</span>
+            ${canRunBulk ? `<span class="small">${escapeHtml(notificationStatusLabel(notificationSummaries[incidencia.id], incidencia.estado))}</span>` : ''}
             ${isExternalReportingEnabled ? `<span class="small"><i class="mdi mdi-account-group-outline" aria-hidden="true"></i> ${incidencia.avisos_ayuntamiento || 0}</span>` : ''}
             <span class="small"><i class="mdi mdi-check-circle-outline" aria-hidden="true"></i> ${incidencia.reportes_solucion || 0}</span>
           </div>
@@ -4778,6 +4840,9 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
                 <option value="1"${filters.withSolutionReports === '1' ? ' selected' : ''}>Con reportes</option>
               </select>
             </label>
+            ${canRunBulk ? `<label style="grid-column:1 / -1; max-width:430px; width:100%">Avisos por correo<select name="notification">
+              ${[['','Todos'],['with-email','Con correo asociado'],['without-email','Sin correo asociado'],['active','Avisos activos'],['eligible','Elegibles para recordatorio adicional']].map(([value,label])=>`<option value="${value}"${(filters.notification || '') === value ? ' selected' : ''}>${label}</option>`).join('')}
+            </select></label>` : ''}
             <button type="submit">Aplicar filtros</button>
           </div>
           <div class="ops-actions">
@@ -4809,6 +4874,12 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
                 })}
               </label>
               <button type="submit">Aplicar a seleccionadas</button>
+              <div style="grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:10px; align-items:center">
+                ${filters.notification === 'eligible' && eligibleCount > 0 && eligibleCount <= batchLimit ? `<button type="button" class="button-ghost" data-select-eligible>Seleccionar todas las elegibles del filtro (${eligibleCount})</button>` : ''}
+                <button type="submit" formnovalidate formaction="/admin/incidencias/notificaciones/lote/preview" data-review-notifications>Revisar recordatorios</button><span class="small" data-selection-count aria-live="polite">0 seleccionadas</span>
+              </div>
+              ${filters.notification === 'eligible' && eligibleCount > batchLimit ? `<p class="small">Hay ${eligibleCount} elegibles; el límite de selección es ${batchLimit}. Reduce el filtro o selecciona un grupo menor.</p>` : ''}
+              ${filters.notification && matchedCount > 250 ? `<p class="small">${matchedCount} coincidencias. Se muestran 250; reduce el filtro para seleccionar todas las elegibles. No se programará nada automáticamente.</p>` : ''}
             </div>` : ''}
             <div class="ops-table-wrap">
               <table class="responsive-table admin-list-table ops-table${canRunBulk ? '' : ' ops-table--moderator'}">
@@ -4861,6 +4932,22 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
             });
           }
 
+          const countSelection = () => {
+            const selectedCount = new Set(rowChecks.filter(box => box.checked).map(box => box.value)).size;
+            const display = document.querySelector('[data-selection-count]');
+            if (display) display.textContent = selectedCount + ' seleccionadas';
+            if (selectAll) { const total = new Set(rowChecks.map(box => box.value)).size; selectAll.checked = total > 0 && selectedCount === total; selectAll.indeterminate = selectedCount > 0 && selectedCount < total; }
+            return selectedCount;
+          };
+          rowChecks.forEach(box => box.addEventListener('change', () => {
+            rowChecks.filter(peer => peer.value === box.value).forEach(peer => {peer.checked = box.checked;});
+            countSelection();
+          }));
+          selectAll?.addEventListener('change', countSelection);
+          document.querySelector('[data-select-eligible]')?.addEventListener('click', () => {
+            rowChecks.forEach(box => {box.checked = box.dataset.notificationEligible === 'true';});
+            countSelection();
+          });
           if (bulkAction) {
             bulkAction.addEventListener('change', syncBulkTipoVisibility);
             syncBulkTipoVisibility();
@@ -4868,7 +4955,14 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
 
           const bulkForm = document.querySelector('[data-bulk-form]');
           bulkForm?.addEventListener('submit', (event) => {
-            const selectedCount = rowChecks.filter((checkbox) => checkbox.checked).length;
+            const selectedCount = countSelection();
+            if (event.submitter?.hasAttribute('data-review-notifications')) {
+              if (!selectedCount || selectedCount > ${batchLimit}) {
+                event.preventDefault();
+                window.alert('Selecciona entre 1 y ${batchLimit} incidencias.');
+              }
+              return;
+            }
             if (!selectedCount || !bulkAction?.value) return;
             const actionLabel = bulkAction.options[bulkAction.selectedIndex]?.text || 'la accion seleccionada';
             const confirmation = 'Se aplicara "' + actionLabel + '" a ' + selectedCount +
@@ -5472,7 +5566,7 @@ function renderUpdatesPage({ currentAdmin, notice, channel, installedRelease, up
   });
 }
 
-function renderSettingsPage({ currentAdmin, notice, settings, csrfToken }) {
+function renderSettingsPage({ currentAdmin, notice, settings, csrfToken, notificationStatus }) {
   const cartoTileUrl = JSON.stringify(getCartoTileUrl());
   let socialLinks = [];
   try {
@@ -5716,6 +5810,45 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken }) {
             </div>
             ${sectionSaveButton('Reporte por WhatsApp', 'whatsapp')}
           </section>
+          <section class="settings-section" data-settings-section="notifications">
+            <div>
+              <h2>Avisos por correo</h2>
+              <p class="small">Permite que el autor reciba avisos voluntarios sin crear una cuenta. Puedes pausarlos sin borrar los correos asociados.</p>
+            </div>
+            <div class="settings-service field-wide" aria-live="polite">
+              <strong id="notification-runtime-status">${escapeHtml(notificationStatus?.message || 'Estado del canal privado no disponible.')}</strong>
+              <span class="small">La conexión y las claves se configuran en el servidor, fuera de este panel. Este estado no confirma la entrega de correo.</span>
+            </div>
+            <div class="settings-fields">
+              ${selectField('NOTIFICATIONS_ENABLED','Avisos por correo',[['false','Pausados'],['true','Activados']])}
+              ${selectField('NOTIFICATIONS_INCLUDE_PUBLIC_PHOTO','Incluir foto pública en el aviso',[['false','No'],['true','Sí']])}
+              ${field('NOTIFICATIONS_PRIVACY_CONTROLLER','Responsable del tratamiento',{maxLength:300,required:false})}
+              ${field('NOTIFICATIONS_PRIVACY_CONTACT','Correo de contacto para privacidad',{type:'email',maxLength:254,required:false})}
+              ${field('NOTIFICATIONS_PRIVACY_PROVIDER','Tipo de servicio de correo (información pública)',{maxLength:300,required:false,wide:true})}
+              ${field('NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO','Información adicional de privacidad (texto público)',{textarea:true,maxLength:1000,required:false,wide:true})}
+            </div>
+            <div>
+              <h3>Recordatorio adicional</h3>
+              <p class="small">Solo para incidencias abiertas con consentimiento específico. Es único y se programa desde el listado; no modifica los avisos ya autorizados.</p>
+            </div>
+            <div class="settings-fields">
+              ${selectField('NOTIFICATIONS_MANUAL_ENABLED','Permitir programar un recordatorio adicional',[['false','No'],['true','Sí']])}
+              <label>Días mínimos desde el recordatorio anterior
+                <input name="NOTIFICATIONS_MANUAL_COOLDOWN_DAYS" type="number" inputmode="numeric" min="30" max="365" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_COOLDOWN_DAYS)}" required>
+              </label>
+              <label>Máximo de recordatorios adicionales por día
+                <input name="NOTIFICATIONS_MANUAL_DAILY_LIMIT" type="number" inputmode="numeric" min="1" max="10" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_DAILY_LIMIT)}" required>
+              </label>
+              <label>Máximo de incidencias por selección
+                <input name="NOTIFICATIONS_MANUAL_BATCH_LIMIT" type="number" inputmode="numeric" min="1" max="250" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_BATCH_LIMIT)}" required>
+              </label>
+              <label>Máximo de recordatorios adicionales pendientes
+                <input name="NOTIFICATIONS_MANUAL_QUEUE_LIMIT" type="number" inputmode="numeric" min="1" max="250" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_QUEUE_LIMIT)}" required>
+              </label>
+            </div>
+            <p class="small">Los recordatorios se envían progresivamente, con límites por destinatario y prioridad para los avisos de solución. Reducir el tiempo de espera nunca adelanta lo ya autorizado.</p>
+            ${sectionSaveButton('Avisos por correo','notifications')}
+          </section>
           <section class="settings-section" data-settings-section="services">
             <div>
               <h2>Servicios externos</h2>
@@ -5952,6 +6085,10 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken }) {
               status.className = 'settings-save-status success';
               status.textContent = 'Cambios guardados.';
               if (sectionKey === 'map') mapStatus.textContent = 'Área guardada';
+              if (sectionKey === 'notifications' && result.notificationStatus?.message) {
+                const runtimeStatus=document.getElementById('notification-runtime-status');
+                if(runtimeStatus)runtimeStatus.textContent=result.notificationStatus.message;
+              }
             } catch (error) {
               status.className = 'settings-save-status error';
               status.textContent = error.message;
@@ -7142,6 +7279,7 @@ module.exports = {
   renderExternalReportsPage,
   renderIncidenciaDetailPage,
   renderIncidenciasListPage,
+  renderNotificationBatchPage,
   renderLayout,
   renderLoginPage,
   renderMaintenancePage,

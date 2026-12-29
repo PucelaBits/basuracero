@@ -5,6 +5,7 @@ dist
 uploads
 *.log
 .env
+.env.*
 !.env.sample
 /data
 # Estado local persistente de activacion del panel

@@ -1,10 +1,17 @@
 const fs = require('fs');
 const path = require('path');
+const sqlite3 = require('sqlite3');
 const { all, run } = require('../utils/dbAsync');
 const { getDatabasePath } = require('./activation');
 const { createAuditLog } = require('./service');
+const { NOTIFICATION_SETTING_SPECS, NOTIFICATION_SETTING_KEYS, SETTINGS_SEED_MARKER, notificationSettingValue, isValidNotificationSetting, readNotificationConfig } = require('../notifications/config');
+const NOTIFICATION_DEFINITIONS = Object.fromEntries(NOTIFICATION_SETTING_KEYS.map(key => {
+  const spec={...NOTIFICATION_SETTING_SPECS[key]};delete spec.defaultValue;
+  return [key,{ ...spec, fallback:()=>notificationSettingValue(key), public:false }];
+}));
 
 const SETTING_DEFINITIONS = {
+  ...NOTIFICATION_DEFINITIONS,
   APP_NAME: { fallback: () => process.env.APP_NAME || 'Basura Cero', maxLength: 80 },
   APP_SUBTITLE: { fallback: () => process.env.APP_SUBTITLE || 'Pucela', maxLength: 80 },
   APP_DESCRIPTION: { fallback: () => process.env.APP_DESCRIPTION || 'Sistema colaborativo de incidencias urbanas', maxLength: 240 },
@@ -77,6 +84,7 @@ const SETTING_DEFINITIONS = {
 };
 
 const SETTING_SECTIONS = {
+  notifications: NOTIFICATION_SETTING_KEYS,
   identity: [
     'APP_NAME', 'APP_SUBTITLE', 'APP_DESCRIPTION', 'APP_LOGO_PATH', 'APP_FAVICON_PATH', 'APP_SOCIAL_IMAGE_PATH',
     'APP_PRIMARY_COLOR', 'APP_SECONDARY_COLOR', 'APP_BACKGROUND_COLOR', 'APP_SUCCESS_COLOR',
@@ -109,6 +117,11 @@ function validateValue(key, rawValue) {
   const definition = SETTING_DEFINITIONS[key];
   if (!definition) throw new Error(`Ajuste no permitido: ${key}`);
   const value = String(rawValue ?? '').trim();
+  if (NOTIFICATION_SETTING_KEYS.includes(key) && !isValidNotificationSetting(key,value)) {
+    if(definition.type==='optionalEmail')throw new Error('Indica una dirección de correo de contacto válida.');
+    if(definition.type==='integer')throw new Error(`El valor debe estar entre ${definition.min} y ${definition.max}.`);
+    throw new Error('Revisa el valor de configuración de avisos.');
+  }
   if (definition.type === 'color' && !/^#[0-9a-f]{6}$/i.test(value)) {
     throw new Error('Los colores deben usar el formato hexadecimal #RRGGBB.');
   }
@@ -172,6 +185,39 @@ function validateValue(key, rawValue) {
   return value;
 }
 
+// Called once before serving requests in an installation with the admin enabled.
+// Installations without admin keep the original environment-only workflow; if DB settings
+// already exist (e.g. admin later disabled), they continue to take precedence.
+async function seedNotificationSettings(env = process.env) {
+  await run('BEGIN IMMEDIATE');
+  try {
+    const keys = [...NOTIFICATION_SETTING_KEYS, SETTINGS_SEED_MARKER];
+    const rows = await all(`SELECT key,value FROM app_settings WHERE key IN (${keys.map(()=>'?').join(',')})`, keys);
+    const existing = Object.fromEntries(rows.map(row=>[row.key,row.value]));
+    if (existing[SETTINGS_SEED_MARKER] !== undefined) {
+      await run('COMMIT');
+      return false;
+    }
+    const values = Object.fromEntries(NOTIFICATION_SETTING_KEYS.map(key=>[key,
+      existing[key] !== undefined ? existing[key] : notificationSettingValue(key,env)
+    ]));
+    // Legacy configurations that cannot describe the privacy policy remain visibly off.
+    const config = readNotificationConfig(env,values);
+    if (existing.NOTIFICATIONS_ENABLED === undefined && !config.privacyReady) values.NOTIFICATIONS_ENABLED='false';
+    if (existing.NOTIFICATIONS_MANUAL_ENABLED === undefined && !config.manualSettingsValid) values.NOTIFICATIONS_MANUAL_ENABLED='false';
+    for (const key of NOTIFICATION_SETTING_KEYS) {
+      await run('INSERT OR IGNORE INTO app_settings(key,value) VALUES(?,?)',[key,values[key]]);
+    }
+    await run('INSERT INTO app_settings(key,value) VALUES(?,?)',[SETTINGS_SEED_MARKER,'1']);
+    await run('COMMIT');
+    cachedSettings=null;
+    return true;
+  } catch (error) {
+    await run('ROLLBACK').catch(()=>{});
+    throw error;
+  }
+}
+
 function sanitizeSettingsForAudit(settings) {
   return Object.fromEntries(Object.entries(settings).map(([key, value]) => [
     key,
@@ -200,12 +246,45 @@ async function getPublicSettings() {
   return Object.fromEntries(Object.entries(settings).filter(([key]) => SETTING_DEFINITIONS[key]?.public !== false));
 }
 
+// Independent connection/transaction, just as notification claim uses BEGIN IMMEDIATE.
+// A committed pause is therefore observed by the next claim/subscribe transaction.
+// Do not use the generic activity helper while holding this lock or audit arbitrary request values.
+async function updateNotificationSettings(input, actingAdminId, keys) {
+  const connection = new sqlite3.Database(getDatabasePath(),sqlite3.OPEN_READWRITE);
+  connection.configure('busyTimeout',750);
+  const localRun=(sql,params=[])=>new Promise((resolve,reject)=>connection.run(sql,params,error=>error?reject(error):resolve()));
+  const localAll=(sql,params=[])=>new Promise((resolve,reject)=>connection.all(sql,params,(error,rows)=>error?reject(error):resolve(rows)));
+  let transaction=false;
+  try {
+    await localRun('PRAGMA foreign_keys=ON');
+    await localRun('BEGIN IMMEDIATE');transaction=true;
+    const actors=await localAll("SELECT id FROM admin_users WHERE id=? AND role='administrator' AND is_active=1",[actingAdminId]);
+    if(!actors.length)throw new Error('No tienes permiso para modificar los avisos.');
+    const rows=await localAll(`SELECT key,value FROM app_settings WHERE key IN (${NOTIFICATION_SETTING_KEYS.map(()=>'?').join(',')})`,NOTIFICATION_SETTING_KEYS);
+    const persisted=Object.fromEntries(rows.map(row=>[row.key,row.value]));
+    const before=Object.fromEntries(NOTIFICATION_SETTING_KEYS.map(key=>[key,persisted[key]===undefined?SETTING_DEFINITIONS[key].fallback():persisted[key]]));
+    const next={...before};
+    for(const key of keys)next[key]=validateValue(key,input[key]);
+    const policy=readNotificationConfig(process.env,next);
+    if(policy.requested&&!policy.privacyReady)throw new Error('Completa la información de privacidad antes de activar los avisos.');
+    if(!policy.manualSettingsValid)throw new Error('El lote no puede superar la capacidad de la cola y los límites deben ser válidos.');
+    const changedKeys=keys.filter(key=>before[key]!==next[key]);
+    for(const key of keys)await localRun(`INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,datetime('now','localtime')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,[key,next[key]]);
+    if(changedKeys.length)await localRun(`INSERT INTO admin_audit_log(admin_user_id,actor_role,action,entity_type,entity_id,after_json,created_at) VALUES(?,'administrator','update_notification_settings','app_settings','notifications',?,datetime('now','localtime'))`,[actingAdminId,JSON.stringify({changedKeys})]);
+    await localRun('COMMIT');transaction=false;
+  }catch(error){if(transaction)await localRun('ROLLBACK').catch(()=>{});throw error;}
+  finally{await new Promise(resolve=>connection.close(()=>resolve()));}
+  cachedSettings=null;
+  return getAppSettings({refresh:true});
+}
+
 async function updateAppSettings(input, actingAdminId, { keys = Object.keys(SETTING_DEFINITIONS) } = {}) {
   const before = await getAppSettings();
   const allowedKeys = [...new Set(keys)];
   if (allowedKeys.some((key) => !SETTING_DEFINITIONS[key])) {
     throw new Error('La sección contiene un ajuste no permitido.');
   }
+  if(allowedKeys.length && allowedKeys.every(key=>NOTIFICATION_SETTING_KEYS.includes(key))) return updateNotificationSettings(input,actingAdminId,allowedKeys);
   const next = { ...before };
   for (const key of allowedKeys) {
     const rawValue = input[key];
@@ -228,6 +307,7 @@ async function updateAppSettings(input, actingAdminId, { keys = Object.keys(SETT
   if (next.ANALYTICS_PROVIDER.includes('google') && !next.GA_ID) {
     throw new Error('Para activar Google Analytics debes indicar su ID de medición.');
   }
+  if(allowedKeys.some(key=>NOTIFICATION_SETTING_KEYS.includes(key)))throw new Error('Guarda la sección Avisos por correo por separado.');
   await run('BEGIN');
   try {
     for (const key of allowedKeys) {
@@ -250,7 +330,9 @@ async function updateAppSettings(input, actingAdminId, { keys = Object.keys(SETT
     fs.writeFileSync(temporaryPath, `${next.UPDATE_CHANNEL}\n`, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(temporaryPath, channelPath);
   }
-  cachedSettings = { ...next };
+  // Other sections may have committed on an independent connection.
+  // Refetch rather than publishing an earlier global snapshot to the cache.
+  cachedSettings = null;
   const beforeSection = Object.fromEntries(allowedKeys.map((key) => [key, before[key]]));
   const nextSection = Object.fromEntries(allowedKeys.map((key) => [key, next[key]]));
   await createAuditLog(
@@ -261,7 +343,7 @@ async function updateAppSettings(input, actingAdminId, { keys = Object.keys(SETT
     sanitizeSettingsForAudit(beforeSection),
     sanitizeSettingsForAudit(nextSection)
   );
-  return { ...next };
+  return getAppSettings({refresh:true});
 }
 
 async function updateAppSettingsSection(section, input, actingAdminId) {
@@ -273,6 +355,7 @@ async function updateAppSettingsSection(section, input, actingAdminId) {
 module.exports = {
   SETTING_DEFINITIONS,
   SETTING_SECTIONS,
+  seedNotificationSettings,
   getAppSettings,
   getCachedAppSettings,
   getPublicSettings,

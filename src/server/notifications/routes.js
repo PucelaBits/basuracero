@@ -1,17 +1,50 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const db = require('../config/database');
-const { readNotificationConfig, secureEqual, disableNotificationsRuntime } = require('./config');
+const { getCachedAppSettings } = require('../admin/settings');
+const { readNotificationConfig, readNotificationPolicyFromDb, secureEqual, MANUAL_POLICY_VERSION, NOTIFICATION_SETTING_KEYS } = require('./config');
 const { createNotificationService } = require('./service');
 let singleton;
-function service() {
-  if (!singleton) singleton = createNotificationService({ dbPath: db.dbPath, config: readNotificationConfig() });
+let listener;
+let maintenanceTimer;
+// In production server.js attempts binding before starting the public HTTP listener.
+// Direct createApp()/createInternalApp() fixtures can exercise the contract without a socket here.
+let runtimeState = 'not-started';
+function withRuntimeReadiness(config) {
+  if (runtimeState === 'failed' || runtimeState === 'unavailable') return { ...config, enabled:false, manualEnabled:false };
+  return config;
+}
+function getNotificationRuntimeConfig(settings = getCachedAppSettings()) {
+  return withRuntimeReadiness(readNotificationConfig(process.env, settings));
+}
+// Deliberately only nonsecret booleans/labels; safe to pass to the administrator renderer.
+function notificationRuntimeStatus(settings = getCachedAppSettings()) {
+  const config = getNotificationRuntimeConfig(settings);
+  const infraReady=config.infraReady && runtimeState !== 'failed' && runtimeState !== 'unavailable';
+  const listenerReady=runtimeState==='listening';
+  const effectiveEnabled=config.enabled&&listenerReady;
+  const message=!infraReady?'Falta la configuración técnica o el canal privado no está disponible.'
+    :!listenerReady?'La configuración técnica está preparada; el canal privado aún no está comprobado.'
+    :!config.privacyReady?'Canal privado preparado. Completa la información de privacidad.'
+    :effectiveEnabled?'Avisos habilitados. El transporte de correo debe estar operativo.'
+    :'Canal privado preparado. Avisos pausados.';
+  return {infraReady,listenerReady,privacyReady:config.privacyReady,effectiveEnabled,state:runtimeState,message};
+}
+function getNotificationService() {
+  if (!singleton) {
+    // Snapshot technical credentials for the lifetime of the service. Changes to infra require restart.
+    const envKeys=[...NOTIFICATION_SETTING_KEYS,'NOTIFICATIONS_SECRET','NOTIFICATIONS_WORKER_TOKEN','NOTIFICATIONS_PUBLIC_BASE_URL','NOTIFICATIONS_INTERNAL_PORT','PORT','UPLOADS_DIR','APP_NAME','VITE_APP_NAME','APP_PRIMARY_COLOR'];
+    const env=Object.fromEntries(envKeys.filter(key=>Object.prototype.hasOwnProperty.call(process.env,key)).map(key=>[key,process.env[key]]));
+    const config = readNotificationConfig(env, getCachedAppSettings());
+    singleton = createNotificationService({ dbPath: db.dbPath, config,
+      readPolicy: async all => withRuntimeReadiness(await readNotificationPolicyFromDb(all,env)) });
+  }
   return singleton;
 }
-async function queueReportNotification({ incidenceId, email, ownerCode, requester }) {
-  if (!readNotificationConfig().enabled) return 'skipped';
+async function queueReportNotification({ incidenceId, email, ownerCode, requester, consentVersion }) {
+  if (!getNotificationRuntimeConfig().enabled) return 'skipped';
   if (typeof email !== 'string' || !email.trim()) return 'skipped';
-  try { return await service().subscribe({incidenceId,email,ownerCode,requester}); }
+  try { return await getNotificationService().subscribe({incidenceId,email,ownerCode,requester,consentVersion:consentVersion===MANUAL_POLICY_VERSION?consentVersion:undefined}); }
   catch (_) { return 'failed'; } // Never log address, token, body or SQL error values.
 }
 function publicRoutes() {
@@ -19,23 +52,36 @@ function publicRoutes() {
   router.use((_req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');next();});
   router.use(rateLimit({windowMs:60000,max:12,standardHeaders:true,legacyHeaders:false}));
   router.post('/comprobar',async(req,res)=>{
-    if(readNotificationConfig().key.length!==32)return res.status(404).json({ok:false});
-    try {const result=await service().respond({token:req.body?.token,choice:req.body?.choice});return res.status(result?200:410).json(result||{ok:false});}
+    if(getNotificationRuntimeConfig().key.length!==32)return res.status(404).json({ok:false});
+    try {const result=await getNotificationService().respond({token:req.body?.token,choice:req.body?.choice});return res.status(result?200:410).json(result||{ok:false});}
     catch(_){return res.status(503).json({ok:false});}
   });
   router.post('/cancelar',async(req,res)=>{
-    // Withdrawal remains available while disabled, provided the original key is retained.
-    if(readNotificationConfig().key.length!==32)return res.status(404).json({ok:false});
-    try {const ok=await service().cancel(req.body?.token,req.body?.choice);return res.status(ok?200:410).json({ok});}
+    // Withdrawal remains available while paused, provided the original key is retained.
+    if(getNotificationRuntimeConfig().key.length!==32)return res.status(404).json({ok:false});
+    try {const ok=await getNotificationService().cancel(req.body?.token,req.body?.choice);return res.status(ok?200:410).json({ok});}
     catch(_){return res.status(503).json({ok:false});}
+  });
+  router.post('/consentir-adicional',async(req,res)=>{
+    // No implicit consent from an old UI or from just having an author email on file.
+    const {incidenciaId,codigoUnico,consent,policyVersion}=req.body||{};
+    if(!['number','string'].includes(typeof incidenciaId)||!/^\d+$/.test(String(incidenciaId))||!Number.isSafeInteger(Number(incidenciaId))||Number(incidenciaId)<1||typeof codigoUnico!=='string'||!codigoUnico||codigoUnico.length>256||consent!==true||policyVersion!==MANUAL_POLICY_VERSION)return res.status(400).json({ok:false});
+    if(!getNotificationRuntimeConfig().manualEnabled)return res.status(404).json({ok:false});
+    try {
+      const granted=await getNotificationService().enableManualConsent({incidenceId:Number(incidenciaId),ownerCode:codigoUnico,consent:true,policyVersion});
+      const ok=granted===true||granted?.ok===true;
+      return res.status(ok?200:404).json({ok});
+    } catch(_){return res.status(503).json({ok:false});}
   });
   return router;
 }
-function createInternalApp({ config=readNotificationConfig(), notifications=service() }={}) {
+function createInternalApp({ config=readNotificationConfig(process.env,getCachedAppSettings()), notifications=getNotificationService() }={}) {
   const app=express(); app.disable('x-powered-by');
   app.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});
   app.use((req,res,next)=>{
-    if(!config.enabled || !secureEqual(req.get('Authorization'),`Bearer ${config.workerToken}`))return res.status(404).json({ok:false});
+    // The listener's infrastructure/authentication is independent of the product pause.
+    // In-flight ACK must be accepted while paused; candidates/claim are gated inside the service transaction.
+    if(!config.infraReady || !secureEqual(req.get('Authorization'),`Bearer ${config.workerToken}`))return res.status(404).json({ok:false});
     next();
   });
   app.use(express.json({limit:'8kb'}));
@@ -46,25 +92,33 @@ function createInternalApp({ config=readNotificationConfig(), notifications=serv
   app.use((_err,_req,res,_next)=>res.status(400).json({ok:false}));
   return app;
 }
-async function startNotifications({ logger=console }={}) {
-  // In an installation that has never used the feature, no second connection or timer.
-  const initialConfig=readNotificationConfig();
-  if(!initialConfig.enabled){
+async function startNotifications({ logger=console, host='0.0.0.0' }={}) {
+  if (listener) return listener;
+  const initialConfig=readNotificationConfig(process.env,getCachedAppSettings());
+  // In an installation that has never used the feature and has no valid infrastructure,
+  // no second connection or timer. Obligations/expiry still maintained if data exists.
+  if (!initialConfig.infraReady) {
+    runtimeState='unavailable';
     const hasData=await new Promise(resolve=>db.get('SELECT 1 FROM notification_subscriptions UNION ALL SELECT 1 FROM notification_actions UNION ALL SELECT 1 FROM notification_send_limits LIMIT 1',(_error,row)=>resolve(Boolean(row))));
     if(!hasData)return null;
   }
-  // Startup/periodic erasure remains active even when the optional feature is off.
-  const maintenance=()=>service().cleanup().then(()=>true).catch(()=>false);
-  if(!await maintenance()&&initialConfig.enabled){disableNotificationsRuntime();logger.error('Servicio de notificaciones desactivado: migraciones pendientes o base no disponible.');}
-
-  const timer=setInterval(maintenance,3600000);timer.unref();
-  const config=readNotificationConfig();
-  if(!config.enabled)return null;
+  const maintenance=()=>getNotificationService().cleanup().then(()=>true).catch(()=>false);
+  if(!await maintenance()&&initialConfig.infraReady){runtimeState='failed';logger.error('Servicio de notificaciones desactivado: migraciones pendientes o base no disponible.');}
+  if(!maintenanceTimer){maintenanceTimer=setInterval(maintenance,3600000);maintenanceTimer.unref();}
+  if(!initialConfig.infraReady||runtimeState==='failed')return null;
   try {
-    return await new Promise((resolve,reject)=>{
-      const server=createInternalApp({config}).listen(config.port,'0.0.0.0',()=>resolve(server));server.once('error',reject);
+    listener=await new Promise((resolve,reject)=>{
+      const server=createInternalApp({config:initialConfig}).listen(initialConfig.port,host,()=>{server.removeListener('error',reject);resolve(server);});server.once('error',reject);
     });
-  }catch(_){disableNotificationsRuntime();logger.error('Servicio de notificaciones desactivado: no se pudo abrir el puerto interno.');return null;}
+    runtimeState='listening';
+    listener.on('error',()=>{runtimeState='failed';logger.error('Servicio de notificaciones desactivado: error del puerto interno.');});
+    return listener;
+  }catch(_){runtimeState='failed';logger.error('Servicio de notificaciones desactivado: no se pudo abrir el puerto interno.');return null;}
 }
-async function closeNotificationService(){if(singleton){await singleton.close();singleton=undefined;}}
-module.exports={queueReportNotification,publicRoutes,createInternalApp,startNotifications,closeNotificationService};
+async function closeNotificationService(){
+  if(maintenanceTimer){clearInterval(maintenanceTimer);maintenanceTimer=undefined;}
+  if(listener){const current=listener;listener=undefined;await new Promise(resolve=>current.close(()=>resolve()));}
+  if(singleton){await singleton.close();singleton=undefined;}
+  runtimeState='not-started';
+}
+module.exports={queueReportNotification,publicRoutes,createInternalApp,startNotifications,closeNotificationService,getNotificationService,getNotificationRuntimeConfig,notificationRuntimeStatus};

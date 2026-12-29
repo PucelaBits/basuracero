@@ -86,6 +86,8 @@ def deliver(api, request, transport=send):
 def tick(api, transport=send):
     cursor = ''
     delivered = 0
+    manual_ids = []
+    completed_pages = False
     # Bounded page work. Completed reminders/observations are not polled for as long as the incident exists.
     for _ in range(128):
         result = api.request('candidates?limit=50&after=' + cursor)
@@ -95,6 +97,8 @@ def tick(api, transport=send):
             if item.get('ownerClosed'):
                 continue
             jobs = item.get('jobs', {})
+            if item.get('manualEligible') is True and jobs.get('manual') == 'pending':
+                manual_ids.append((item.get('manualOrder', 250), item['subscriptionId']))
             if item.get('state') == 'solucionada':
                 if jobs.get('closure') in (None, 'pending') and deliver(api, {'subscriptionId': item['subscriptionId'], 'kind': 'closure'}, transport):
                     delivered += 1
@@ -108,9 +112,20 @@ def tick(api, transport=send):
                 if deliver(api, {'subscriptionId': item['subscriptionId'], 'kind': 'reminder'}, transport):
                     delivered += 1
         next_cursor = result.get('nextCursor')
-        if not next_cursor or next_cursor == cursor:
+        if not next_cursor:
+            completed_pages = True
+            break
+        if next_cursor == cursor:
             break
         cursor = next_cursor
+    # The API determines FIFO and quotas; automatic notices on all pages precede manual work.
+    if not completed_pages:
+        return
+    for _, sub_id in sorted(set(manual_ids)):
+        if delivered >= 20:
+            return
+        if deliver(api, {'subscriptionId': sub_id, 'kind': 'manual'}, transport):
+            delivered += 1
 
 
 def main():

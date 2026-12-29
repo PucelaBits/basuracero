@@ -11,7 +11,7 @@ const db = require('./config/database');
 const { buildCategoryMeta, slugifyTipo } = require('./utils/tipoRoutes');
 const { isAdminEnabled } = require('./admin/activation');
 const { bootstrapAdminIfNeeded } = require('./admin/service');
-const { getAppSettings } = require('./admin/settings');
+const { getAppSettings, seedNotificationSettings } = require('./admin/settings');
 const { getSessionSecret, mountAdmin } = require('./admin/panel');
 const { getUpdateStatus } = require('./admin/updateChecker');
 const { ensureExternalReportFingerprintSecret } = require('./utils/externalReportFingerprintSecret');
@@ -227,8 +227,9 @@ function buildRankingMeta(ranking, settings, baseUrl) {
 async function createApp({ logger = console } = {}) {
   await db.ready;
   ensureExternalReportFingerprintSecret();
-  const initialSettings = await getAppSettings({ refresh: true });
   const adminEnabled = isAdminEnabled();
+  if (adminEnabled) await seedNotificationSettings();
+  const initialSettings = await getAppSettings({ refresh: true });
   if (adminEnabled) {
     if (process.env.NODE_ENV === 'production') {
       getSessionSecret(logger);

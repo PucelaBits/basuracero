@@ -63,13 +63,16 @@ const {
   renderExternalReportsPage,
   renderIncidenciaDetailPage,
   renderIncidenciasListPage,
+  renderNotificationBatchPage,
   renderLayout,
   renderLoginPage,
   renderMaintenancePage,
   renderSettingsPage,
   renderUpdatesPage
 } = require('./html');
+const { getNotificationService } = require('../notifications/routes');
 const { SETTING_DEFINITIONS, getAppSettings, updateAppSettings, updateAppSettingsSection } = require('./settings');
+const { notificationRuntimeStatus } = require('../notifications/routes');
 const { getInstalledRelease, getUpdateStatus, resetUpdateStatusCache } = require('./updateChecker');
 
 const uploadsDir = process.env.UPLOADS_DIR
@@ -779,6 +782,7 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
       res.send(renderSettingsPage({
         currentAdmin: req.currentAdmin,
         notice: req.query.saved ? { type: 'success', message: 'Configuración actualizada.' } : null,
+        notificationStatus: notificationRuntimeStatus(settings),
         settings: {
           ...settings,
           FRIENDLYCAPTCHA_SECRET: '',
@@ -802,7 +806,8 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
         await updateAppSettings(req.body, req.currentAdmin.id, { keys: submittedSettingKeys });
       }
       if (wantsJson) {
-        res.json({ ok: true, section: section || 'all', message: 'Cambios guardados.' });
+        const notificationStatus=section==='notifications'?notificationRuntimeStatus(await getAppSettings()):undefined;
+        res.json({ ok:true,section:section||'all',message:'Cambios guardados.',...(notificationStatus?{notificationStatus}:{}) });
         return;
       }
       res.redirect('/admin/configuracion?saved=1');
@@ -815,9 +820,10 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
       res.status(400).send(renderSettingsPage({
         currentAdmin: req.currentAdmin,
         notice: toActionNotice(error),
+        notificationStatus: notificationRuntimeStatus(persistedSettings),
         settings: {
           ...persistedSettings,
-          ...req.body,
+          ...Object.fromEntries(Object.entries(req.body).filter(([key])=>SETTING_DEFINITIONS[key] && !SETTING_DEFINITIONS[key].sensitive)),
           FRIENDLYCAPTCHA_SECRET: '',
           FRIENDLYCAPTCHA_SECRET_CONFIGURED: Boolean(persistedSettings.FRIENDLYCAPTCHA_SECRET)
         },
@@ -1034,28 +1040,127 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
     }
   });
 
+  // Private notification routes never return an address or provider payload.
+  const notificationAdminOnly = (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (req.currentAdmin?.role === 'administrator') return next();
+    return res.status(403).send(buildForbiddenPage({ currentAdmin: req.currentAdmin, csrfToken: req.session.csrfToken, message: 'Solo administradores.' }));
+  };
+  const displayLimits = (settings) => {
+    const bounded = (value, limit) => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= limit ? Number(value) : limit;
+    return { dailyLimit: bounded(settings.NOTIFICATIONS_MANUAL_DAILY_LIMIT, 10), batchLimit: bounded(settings.NOTIFICATIONS_MANUAL_BATCH_LIMIT, 250) };
+  };
+  const strictNotificationIds = (input, limit = 250) => {
+    const raw = Array.isArray(input) ? input : input == null ? [] : [input];
+    if (!raw.length || raw.length > 500 || raw.some((id) => !/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id)))) return null;
+    const ids = [...new Set(raw.map(Number))].sort((a,b) => a-b);
+    return ids.length <= limit ? ids : null;
+  };
+  const notificationError = (req, res, status = 400) => res.status(status).send(buildForbiddenPage({
+    currentAdmin: req.currentAdmin, csrfToken: req.session.csrfToken,
+    message: 'No se ha podido realizar la acción. Revisa la selección o vuelve a intentarlo.'
+  }));
+  const notificationsForRows = async (rows, adminId) => {
+    const result = {};
+    for (let i = 0; i < rows.length; i += 250) {
+      Object.assign(result, await getNotificationService().adminListSummaries({ incidenceIds: rows.slice(i, i + 250).map(row => row.id), adminId }));
+    }
+    return result;
+  };
+  const renderBatchPreview = async (req, res, selectedIds) => {
+    delete req.session.notificationBatch;
+    const limits = displayLimits(await getAppSettings());
+    const ids = strictNotificationIds(selectedIds, limits.batchLimit);
+    if (!ids) return notificationError(req, res);
+    const preview = await getNotificationService().previewManualBatch({ incidenceIds: ids, adminId: req.currentAdmin.id });
+    let batchId = null;
+    if (preview.canConfirm === true && preview.eligibleIds?.length > 0) {
+      batchId = crypto.randomBytes(16).toString('hex');
+      req.session.notificationBatch = { batchId, adminId: req.currentAdmin.id, incidenceIds: ids,
+        eligibleIds: preview.eligibleIds, expiresAt: Date.now() + 5 * 60 * 1000 };
+    }
+    return res.send(renderNotificationBatchPage({ currentAdmin: req.currentAdmin, csrfToken: req.session.csrfToken, preview, batchId, ...limits }));
+  };
+  // Explicitly reject reads of action URLs rather than falling through to the SPA.
+  router.get(['/incidencias/notificaciones/lote/preview', '/incidencias/notificaciones/lote/confirm',
+    '/incidencias/:id/notificaciones/manual', '/incidencias/:id/notificaciones/cancelar',
+    '/incidencias/:id/notificaciones/eliminar', '/incidencias/:id/notificaciones/cotejar-y-eliminar'],
+  notificationAdminOnly, (_req, res) => res.set('Allow', 'POST').sendStatus(405));
+  router.post('/incidencias/notificaciones/lote/preview', notificationAdminOnly, async (req, res) => {
+    try { return await renderBatchPreview(req, res, req.body.selectedIds); }
+    catch (_) { return notificationError(req, res, 503); }
+  });
+  router.post('/incidencias/notificaciones/lote/confirm', notificationAdminOnly, async (req, res) => {
+    const snapshot = req.session.notificationBatch;
+    if (!snapshot || snapshot.adminId !== req.currentAdmin.id || snapshot.expiresAt < Date.now() ||
+      typeof req.body.batchId !== 'string' || snapshot.batchId !== req.body.batchId) return notificationError(req, res, 400);
+    try {
+      const result = await getNotificationService().scheduleManualBatch({ incidenceIds: snapshot.incidenceIds,
+        eligibleIds: snapshot.eligibleIds, adminId: req.currentAdmin.id, batchId: snapshot.batchId });
+      return res.send(renderNotificationBatchPage({ currentAdmin: req.currentAdmin, csrfToken: req.session.csrfToken, result, ...displayLimits(await getAppSettings()) }));
+    } catch (_) { return notificationError(req, res, 503); }
+  });
+  router.post('/incidencias/:id/notificaciones/manual', notificationAdminOnly, async (req, res) => {
+    try { return await renderBatchPreview(req, res, req.params.id); }
+    catch (_) { return notificationError(req, res, 503); }
+  });
+  for (const action of ['cancelar','eliminar','cotejar-y-eliminar']) {
+    router.post(`/incidencias/:id/notificaciones/${action}`, notificationAdminOnly, async (req, res) => {
+      const [incidenceId] = strictNotificationIds(req.params.id) || [];
+      if (!incidenceId || req.body.confirm !== '1') return notificationError(req, res);
+      if (action === 'cotejar-y-eliminar' && (typeof req.body.email !== 'string' || !req.body.email.trim() || req.body.email.length > 254)) return notificationError(req, res);
+      try {
+        const notifications = getNotificationService();
+        const params = { incidenceId, adminId: req.currentAdmin.id };
+        if (action === 'cotejar-y-eliminar') params.email = req.body.email;
+        const result = await (action === 'cancelar' ? notifications.adminStop(params) : notifications.adminErase(params));
+        // Never echo the address or a lookup-specific failure reason.
+        const message = result.ok ? 'Preferencia actualizada.' : 'No se ha podido realizar la acción.';
+        return res.redirect(`/admin/incidencias/${incidenceId}?message=${encodeURIComponent(message)}`);
+      } catch (_) { return notificationError(req, res, 503); }
+    });
+  }
+
   router.get('/incidencias', async (req, res, next) => {
     try {
+      const isAdministrator = req.currentAdmin.role === 'administrator';
       const filters = {
         search: String(req.query.search || '').trim(),
         estado: String(req.query.estado || '').trim(),
         tipoId: String(req.query.tipoId || '').trim(),
         withSolutionReports: req.query.withSolutionReports === '1' ? '1' : '',
         sortBy: String(req.query.sortBy || 'fecha').trim(),
-        sortDir: String(req.query.sortDir || 'desc').trim()
+        sortDir: String(req.query.sortDir || 'desc').trim(),
+        notification: isAdministrator && ['with-email','without-email','active','eligible'].includes(req.query.notification) ? req.query.notification : ''
       };
-      const [incidencias, tipos, settings] = await Promise.all([
-        getAdminIncidenciasList(filters),
+      const [matchedIncidencias, tipos, settings] = await Promise.all([
+        getAdminIncidenciasList({ ...filters, includeAll: Boolean(filters.notification) }),
         all('SELECT id, nombre, icono FROM tipos_incidencias ORDER BY nombre COLLATE NOCASE ASC'),
         getAppSettings()
       ]);
 
+      const notificationSummaries = isAdministrator ? await notificationsForRows(matchedIncidencias, req.currentAdmin.id).catch(() => null) : {};
+      const filtered = filters.notification ? matchedIncidencias.filter(row => {
+        const summary = notificationSummaries?.[row.id];
+        if (!summary) return false;
+        return filters.notification === 'eligible' ? summary?.manualEligible === true :
+          filters.notification === 'active' ? summary?.active === true :
+          filters.notification === 'with-email' ? summary?.hasEmail === true : summary?.hasEmail !== true;
+      }) : matchedIncidencias;
+      // A filtered view may contain >250 matches. Explicitly show its total;
+      // never silently mark a partial result as all eligible.
+      const eligibleCount = filtered.filter(row => notificationSummaries?.[row.id]?.manualEligible === true).length;
+      const incidencias = filtered.slice(0, 250);
       res.send(renderIncidenciasListPage({
         currentAdmin: req.currentAdmin,
-        notice: req.query.message ? { type: 'success', message: String(req.query.message) } : null,
+        notice: notificationSummaries === null ? { type: 'error', message: 'No se ha podido consultar el estado de los avisos por correo.' } : req.query.message ? { type: 'success', message: String(req.query.message) } : null,
         incidencias,
         tipos,
         filters,
+        notificationSummaries: notificationSummaries || {},
+        eligibleCount,
+        matchedCount: filtered.length,
+        ...displayLimits(settings),
         isExternalReportingEnabled: settings.WHATSAPP_SHARE_ENABLED === 'true',
         csrfToken: req.session.csrfToken
       }));
@@ -1180,7 +1285,10 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
       }
 
       const tipos = await all('SELECT id, nombre, icono FROM tipos_incidencias ORDER BY nombre COLLATE NOCASE ASC');
+      const notificationSummary = req.currentAdmin.role === 'administrator'
+        ? await Promise.resolve().then(() => getNotificationService().adminSummary({ incidenceId: Number(req.params.id), adminId: req.currentAdmin.id })).catch(() => null) : null;
       res.send(renderIncidenciaDetailPage({
+        notificationSummary,
         currentAdmin: req.currentAdmin,
         notice: req.query.message ? { type: 'success', message: req.query.message } : null,
         incidencia,

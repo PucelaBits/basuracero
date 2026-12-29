@@ -5,6 +5,8 @@ const { incidentContext, notificationEmail } = require('./emailContent');
 
 const DAY = 86400;
 const LEASE_SECONDS = 120;
+const MANUAL_POLICY = 'v5-manual-extra';
+const BASIC_POLICY = 'v4-7d-incidence-lifetime-3-public-context';
 const FINAL = new Set(['sent', 'failed', 'unknown', 'skipped']);
 const idPattern = /^[0-9a-f]{32}$/;
 const newId = () => crypto.randomBytes(16).toString('hex');
@@ -18,7 +20,7 @@ function normalizeEmail(value) {
   return `${local}@${domain.toLowerCase()}`;
 }
 
-function createNotificationService({ dbPath, config, clock = () => Math.floor(Date.now() / 1000) }) {
+function createNotificationService({ dbPath, config, clock = () => Math.floor(Date.now() / 1000), readPolicy }) {
   const connection = new sqlite3.Database(dbPath, sqlite3.OPEN_READWRITE);
   connection.configure('busyTimeout', 750);
   const run = (sql, params = []) => new Promise((resolve, reject) => connection.run(sql, params, function done(error) { error ? reject(error) : resolve({ changes: this.changes, lastID: this.lastID }); }));
@@ -28,15 +30,37 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
   // A dedicated connection + local serialisation avoids interleaving with the existing incident transaction.
   // BEGIN IMMEDIATE also serialises claims from other Node processes/connections.
   let tail = Promise.resolve();
-  function transaction(fn) {
+  function transaction(fn,{write=true}={}) {
     const task = tail.then(async () => {
       await ready;
-      await run('BEGIN IMMEDIATE');
+      await run(write?'BEGIN IMMEDIATE':'BEGIN');
       try { const result = await fn(); await run('COMMIT'); return result; }
       catch (error) { await run('ROLLBACK').catch(() => {}); throw error; }
     });
     tail = task.catch(() => {});
     return task;
+  }
+  async function policy() {
+    // Runtime settings are read on this connection, inside the same transaction as decisions.
+    const dynamic=readPolicy?await readPolicy(all):config;
+    const bounded=(value,min,max,fallback)=>Number.isInteger(value)?Math.min(max,Math.max(min,value)):fallback;
+    return {...config,...dynamic,key:config.key,baseURL:config.baseURL,workerToken:config.workerToken,uploadsDir:config.uploadsDir,port:config.port,
+      enabled:dynamic?.enabled===true,manualEnabled:dynamic?.enabled===true&&dynamic?.manualEnabled===true,
+      manualCooldownDays:bounded(dynamic?.manualCooldownDays,30,3650,30),
+      manualDailyLimit:bounded(dynamic?.manualDailyLimit,0,10,10),
+      manualBatchLimit:bounded(dynamic?.manualBatchLimit,1,250,250),
+      manualQueueLimit:bounded(dynamic?.manualQueueLimit,1,250,250)};
+  }
+  function error(code,status) {const err=new Error(code);err.code=code;err.status=status;return err;}
+  function strictId(value) {return (typeof value==='number'||typeof value==='string')&&/^[1-9][0-9]*$/.test(String(value))&&Number.isSafeInteger(Number(value))?Number(value):null;}
+  function selection(values,max=250,allowEmpty=false) {
+    if(!Array.isArray(values)||values.length>500||(!allowEmpty&&values.length===0))throw error('INVALID_SELECTION',400);
+    const ids=values.map(strictId);if(ids.some(id=>id===null))throw error('INVALID_SELECTION',400);
+    const unique=[...new Set(ids)].sort((a,b)=>a-b);if(unique.length>max)throw error('INVALID_SELECTION',400);
+    return unique;
+  }
+  async function requireAdmin(adminId) {
+    if(!strictId(adminId)||!await get("SELECT id FROM admin_users WHERE id=? AND role='administrator' AND is_active=1",[adminId]))throw error('FORBIDDEN',403);
   }
   const hmac = (label, value) => crypto.createHmac('sha256', config.key).update(label).update('\0').update(value).digest('hex');
   const encryptionKey = crypto.createHmac('sha256', config.key).update('notifications-email-aes-v1').digest();
@@ -61,31 +85,48 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
   }
   function link(action, id) { return `${config.baseURL}/notificaciones#action=${action}&token=${makeToken(action, id)}`; }
 
-  async function terminal(id, now) {
-    // Remove address and delivery state immediately; leave only keyed anti-abuse fingerprints
-    // for the original 24h request-rate window (not contact information).
-    await run('DELETE FROM notification_jobs WHERE subscription_id=?', [id]);
-    await run(`UPDATE notification_subscriptions SET state='terminal', email_ciphertext=NULL, expires_at=MAX(?,created_at+?) WHERE id=?`, [now, DAY, id]);
+  async function snapshot(id,now) {
+    await run(`INSERT INTO notification_delivery_history(subscription_id,kind,origin,state,created_at,claimed_at,sent_at,updated_at,attempts)
+      SELECT subscription_id,kind,CASE WHEN kind='manual' THEN 'admin' ELSE 'auto' END,state,created_at,claimed_at,sent_at,?,attempts
+      FROM notification_jobs WHERE subscription_id=?
+      ON CONFLICT(subscription_id,kind) DO UPDATE SET state=excluded.state,claimed_at=excluded.claimed_at,sent_at=excluded.sent_at,updated_at=excluded.updated_at,attempts=excluded.attempts
+      WHERE notification_delivery_history.state IS NOT excluded.state OR notification_delivery_history.claimed_at IS NOT excluded.claimed_at OR notification_delivery_history.sent_at IS NOT excluded.sent_at OR notification_delivery_history.attempts IS NOT excluded.attempts`,[now,id]);
   }
-  async function stopDelivery(id, revokeActions=false) {
-    if (revokeActions) await run('DELETE FROM notification_actions WHERE subscription_id=?', [id]);
+  async function terminal(id, now) {
+    // Remove address, private delivery history and action tokens, keeping only the short anti-abuse tombstone.
+    await run('DELETE FROM notification_actions WHERE subscription_id=?',[id]);
+    await run('DELETE FROM notification_delivery_history WHERE subscription_id=?',[id]);
     await run('DELETE FROM notification_jobs WHERE subscription_id=?', [id]);
-    await run("UPDATE notification_subscriptions SET state='retained' WHERE id=? AND state='active'", [id]);
+    await run(`UPDATE notification_subscriptions SET state='terminal', email_ciphertext=NULL, expires_at=MAX(?,created_at+?),manual_consented_at=NULL,manual_policy_version=NULL,manual_cooldown_days=NULL,stopped_reason=NULL,stopped_at=NULL WHERE id=?`, [now, DAY, id]);
+  }
+  async function stopDelivery(id, now, reason, revokeActions=false) {
+    const removed = revokeActions ? (await run('DELETE FROM notification_actions WHERE subscription_id=?', [id])).changes : 0;
+    const subscriber=await get("SELECT state FROM notification_subscriptions WHERE id=?",[id]);
+    if(subscriber?.state!=='active')return removed>0;
+    await run(`UPDATE notification_jobs SET state=CASE state WHEN 'claimed' THEN 'unknown' ELSE 'skipped' END,lease_until=NULL WHERE subscription_id=? AND state IN ('pending','claimed')`,[id]);
+    await snapshot(id,now);
+    await run('DELETE FROM notification_jobs WHERE subscription_id=?', [id]);
+    await run("UPDATE notification_subscriptions SET state='retained',stopped_reason=?,stopped_at=? WHERE id=? AND state='active'", [reason,now,id]);
+    return true;
   }
   async function cleanup(now) {
+    const expired=await all("SELECT DISTINCT subscription_id FROM notification_jobs WHERE state='claimed' AND lease_until<=?",[now]);
     await run(`UPDATE notification_jobs SET state='unknown', lease_until=NULL WHERE state='claimed' AND lease_until<=?`, [now]);
+    for(const row of expired)await snapshot(row.subscription_id,now);
     await run("DELETE FROM notification_subscriptions WHERE state='terminal' AND expires_at<=?", [now]);
     await run('DELETE FROM notification_send_limits WHERE hour_bucket<?', [Math.floor(now/3600)-24]);
     await run("UPDATE notification_subscriptions SET requester_fingerprint='' WHERE requester_fingerprint<>'' AND created_at<=?", [now-DAY]);
-    await run('DELETE FROM notification_actions WHERE expires_at<=? OR incidencia_id IN (SELECT id FROM incidencias WHERE estado NOT IN (\'activa\',\'solucionada\'))', [now]);
+    await run("DELETE FROM notification_actions WHERE expires_at<=? OR incidencia_id IN (SELECT id FROM incidencias WHERE estado NOT IN ('activa','solucionada'))", [now]);
     const inappropriate = await all(`SELECT s.id FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id WHERE s.state='active' AND i.estado NOT IN ('activa','solucionada') LIMIT 100`);
-    for (const row of inappropriate) await stopDelivery(row.id);
-    const finished = await all(`SELECT s.id FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id
+    for (const row of inappropriate) await stopDelivery(row.id,now,'not-public',true);
+    const manualClosed=await all(`SELECT j.subscription_id FROM notification_jobs j JOIN notification_subscriptions s ON s.id=j.subscription_id JOIN incidencias i ON i.id=s.incidencia_id WHERE j.kind='manual' AND j.state='pending' AND i.estado!='activa' LIMIT 250`);
+    for(const row of manualClosed){await run("UPDATE notification_jobs SET state='skipped' WHERE subscription_id=? AND kind='manual' AND state='pending'",[row.subscription_id]);await snapshot(row.subscription_id,now);}
+    const finished = await all(`SELECT s.id,i.cierre_origen FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id
       WHERE s.state='active' AND i.estado='solucionada' AND (
         EXISTS (SELECT 1 FROM notification_jobs j WHERE j.subscription_id=s.id AND j.kind='closure' AND j.state IN ('sent','failed','unknown','skipped')) OR
         i.cierre_origen='autor'
       ) LIMIT 100`);
-    for (const row of finished) await stopDelivery(row.id);
+    for (const row of finished) await stopDelivery(row.id,now,row.cierre_origen==='autor'?'owner-closed':'closed');
   }
   function facts(row) {
     const jobs = Object.fromEntries((row.jobs || []).map(x => [x.kind, x.state]));
@@ -98,10 +139,12 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       firstNeighborVoteId: row.first_vote || null,
       ownerClosed: Boolean(row.incident_state === 'solucionada' && row.closure_origin === 'autor'),
       jobs,
-      policyVersion: row.policy_version
+      policyVersion: row.policy_version,
+      manualEligible:row.manualEligible===true,
+      manualOrder:row.manualEligible===true?row.manualOrder:null
     };
   }
-  const factSQL = `SELECT s.id,s.incidencia_id,s.created_at,s.consented_at,s.expires_at,s.reminder_at,s.policy_version,s.state,s.baseline_vote_id,i.estado incident_state,i.cierre_origen closure_origin,
+  const factSQL = `SELECT s.id,s.incidencia_id,s.created_at,s.consented_at,s.expires_at,s.reminder_at,s.policy_version,s.manual_consented_at,s.manual_policy_version,s.manual_cooldown_days,s.state,s.baseline_vote_id,s.email_ciphertext IS NOT NULL has_email,s.email_fingerprint,i.estado incident_state,i.cierre_origen closure_origin,
     (SELECT MIN(r.id) FROM reportes_solucion r WHERE r.incidencia_id=s.incidencia_id AND r.id>s.baseline_vote_id AND r.es_autor=0) first_vote
     FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id`;
   async function getFacts(id) {
@@ -113,13 +156,16 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
   function eventEligible(row) { return row.incident_state === 'activa' && Boolean(row.first_vote); }
   function closureEligible(row) { return row.incident_state === 'solucionada' && row.closure_origin !== 'autor'; }
   async function newJob(subId, kind, now, state = 'pending') {
-    await run(`INSERT OR IGNORE INTO notification_jobs(id,subscription_id,kind,state,created_at,due_at) VALUES (?,?,?,?,?,?)`, [newId(), subId, kind, state, now, now]);
+    const inserted=await run(`INSERT OR IGNORE INTO notification_jobs(id,subscription_id,kind,state,created_at,due_at) VALUES (?,?,?,?,?,?)`, [newId(), subId, kind, state, now, now]);
+    if(inserted.changes) await snapshot(subId,now);
+    return inserted.changes;
   }
 
-  async function subscribe({ incidenceId, email: rawEmail, requester, ownerCode }) {
+  async function subscribe({ incidenceId, email: rawEmail, requester, ownerCode, consentVersion }) {
     const email = normalizeEmail(rawEmail);
-    if (!config.enabled || !email || !Number.isSafeInteger(Number(incidenceId)) || Number(incidenceId) < 1) return 'failed';
+    if (!email || !strictId(incidenceId)) return 'failed';
     return transaction(async () => {
+      const current=await policy();if(!current.enabled)return 'failed';
       const now = clock(); await cleanup(now);
       const incidence = await get('SELECT estado,codigo_unico FROM incidencias WHERE id=?', [incidenceId]);
       if (!incidence || incidence.estado !== 'activa' || typeof ownerCode !== 'string' || !incidence.codigo_unico || !secureEqual(incidence.codigo_unico, ownerCode)) return 'failed';
@@ -132,11 +178,21 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       if (rates.email_count >= 3 || rates.requester_count >= 10 || rates.total >= 200) return 'queued';
       const id = newId();
       const baseline=await get('SELECT COALESCE(MAX(id),0) id FROM reportes_solucion WHERE incidencia_id=?',[incidenceId]);
-      await run(`INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,expires_at,reminder_at,baseline_vote_id,policy_version) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, Number(incidenceId), seal(email,id), fingerprint, requestId, now, now, null, now + 7*DAY, baseline.id, config.policyVersion]);
+      const manual=current.manualEnabled&&consentVersion===MANUAL_POLICY;
+      await run(`INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,expires_at,reminder_at,baseline_vote_id,policy_version,manual_consented_at,manual_policy_version,manual_cooldown_days) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, Number(incidenceId), seal(email,id), fingerprint, requestId, now, now, null, now + 7*DAY, baseline.id, BASIC_POLICY,manual?now:null,manual?MANUAL_POLICY:null,manual?current.manualCooldownDays:null]);
       // Explicit voluntary field on author creation: consent, NOT proof of email ownership.
       // No mail or outbox job is created until an actual notification condition occurs.
       return 'queued';
+    });
+  }
+  async function enableManualConsent({incidenceId,ownerCode,consent,policyVersion}={}) {
+    if(!strictId(incidenceId)||consent!==true||policyVersion!==MANUAL_POLICY||typeof ownerCode!=='string')return false;
+    return transaction(async()=>{
+      const current=await policy();if(!current.manualEnabled)return false;
+      const incidence=await get("SELECT codigo_unico,estado FROM incidencias WHERE id=?",[incidenceId]);
+      if(!incidence||incidence.estado!=='activa'||!incidence.codigo_unico||!secureEqual(incidence.codigo_unico,ownerCode))return false;
+      return (await run("UPDATE notification_subscriptions SET manual_consented_at=COALESCE(manual_consented_at,?),manual_policy_version=?,manual_cooldown_days=MAX(COALESCE(manual_cooldown_days,30),?) WHERE incidencia_id=? AND state='active' AND email_ciphertext IS NOT NULL",[clock(),MANUAL_POLICY,current.manualCooldownDays,incidenceId])).changes===1;
     });
   }
   async function cancel(token, choice='delete') {
@@ -145,23 +201,147 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     return transaction(async () => {
       const now=clock();
       if(choice==='delete'){await run('DELETE FROM notification_actions WHERE subscription_id=?',[id]); if(await get('SELECT id FROM notification_subscriptions WHERE id=?',[id])) await terminal(id,now);}
-      else await stopDelivery(id,true);
+      else await stopDelivery(id,now,'opt-out',true);
       return true;
     });
   }
+  // Private admin-only projection. Correlated job predicates hit the UNIQUE(subscription_id,kind) index.
+  const adminFactsSQL=`SELECT i.id incidence_id,i.estado incident_state,s.id,s.state,s.email_ciphertext IS NOT NULL has_email,
+      s.created_at,s.stopped_reason,s.stopped_at,s.manual_consented_at,s.manual_policy_version,s.manual_cooldown_days,
+      h.state reminder_state,h.sent_at reminder_sent,h.claimed_at reminder_claimed,
+      (SELECT MAX(sent_at) FROM notification_delivery_history WHERE subscription_id=s.id AND state='sent') last_sent_at,
+      EXISTS(SELECT 1 FROM notification_jobs WHERE subscription_id=s.id AND kind='manual') has_manual,
+      EXISTS(SELECT 1 FROM notification_delivery_history WHERE subscription_id=s.id AND kind='manual') had_manual,
+      EXISTS(SELECT 1 FROM notification_jobs WHERE subscription_id=s.id AND state='claimed') in_flight,
+      (EXISTS(SELECT 1 FROM reportes_solucion r WHERE r.incidencia_id=i.id AND r.id>s.baseline_vote_id AND r.es_autor=0)
+        AND NOT EXISTS(SELECT 1 FROM notification_jobs j WHERE j.subscription_id=s.id AND j.kind='event' AND j.state IN ('sent','failed','unknown','skipped'))) event_priority
+      FROM incidencias i LEFT JOIN notification_subscriptions s ON s.incidencia_id=i.id
+      LEFT JOIN notification_delivery_history h ON h.subscription_id=s.id AND h.kind='reminder'`;
+  async function adminRows(ids) {
+    const rows=[];for(let n=0;n<ids.length;n+=250){const part=ids.slice(n,n+250);rows.push(...await all(`${adminFactsSQL} WHERE i.id IN (${part.map(()=>'?').join(',')})`,part));}
+    return new Map(rows.map(row=>[row.incidence_id,row]));
+  }
+  function classifyManual(row,now,current,{queued=false}={}) {
+    if(!row)return 'not-found';
+    if(row.incident_state!=='activa')return 'not-open';
+    if(!row.has_email)return 'no-contact';
+    if(row.state!=='active')return 'not-active';
+    if(!current.manualEnabled||current.manualDailyLimit===0)return 'manual-disabled';
+    if(row.manual_policy_version!==MANUAL_POLICY||row.manual_consented_at==null||row.manual_consented_at>now)return 'no-consent';
+    if(!queued&&(row.has_manual||row.had_manual))return 'already-programmed';
+    if(row.reminder_state!=='sent'||row.reminder_sent==null)return 'no-accepted-reminder';
+    if(now-Math.max(row.reminder_sent,row.reminder_claimed||0)<Math.max(current.manualCooldownDays,row.manual_cooldown_days||30)*DAY)return 'cooldown';
+    if(row.in_flight||row.event_priority)return 'automatic-priority';
+    return 'eligible';
+  }
+  function summary(row,incidenceId,now,current) {
+    const hasEmail=Boolean(row?.has_email),reason=classifyManual(row,now,current);
+    return {incidenceId,hasEmail,active:hasEmail&&row.state==='active',state:hasEmail?row.state:'none',
+      stoppedReason:hasEmail?row.stopped_reason:null,stoppedAt:hasEmail?row.stopped_at:null,createdAt:hasEmail?row.created_at:null,
+      manualConsent:hasEmail&&row.manual_policy_version===MANUAL_POLICY&&row.manual_consented_at!=null,
+      manualEligible:reason==='eligible',manualReason:reason,lastSentAt:hasEmail?row.last_sent_at:null};
+  }
+  async function adminSummary({incidenceId,adminId}={}) {
+    if(!strictId(incidenceId))throw error('INVALID_SELECTION',400);
+    return transaction(async()=>{await requireAdmin(adminId);const current=await policy();const row=(await adminRows([Number(incidenceId)])).get(Number(incidenceId));
+      const result=summary(row,Number(incidenceId),clock(),current);
+      result.history=result.hasEmail?await all(`SELECT kind,origin,state,created_at createdAt,claimed_at claimedAt,sent_at sentAt,updated_at updatedAt,attempts FROM notification_delivery_history WHERE subscription_id=? ORDER BY created_at,kind`,[row.id]):[];
+      return result;},{write:false});
+  }
+  async function adminListSummaries({incidenceIds,adminId}={}) {
+    if(!Array.isArray(incidenceIds)||incidenceIds.length>10000||incidenceIds.some(id=>!strictId(id)))throw error('INVALID_SELECTION',400);
+    const ids=[...new Set(incidenceIds.map(Number))];
+    return transaction(async()=>{await requireAdmin(adminId);const current=await policy(),now=clock(),rows=await adminRows(ids);
+      return Object.fromEntries(ids.map(id=>[id,summary(rows.get(id),id,now,current)]));},{write:false});
+  }
+  async function audit(incidenceId,adminId,action,result,now,batchId=null) {
+    await run(`INSERT INTO notification_admin_events(incidencia_id,actor_id,batch_id,action,result,created_at) VALUES(?,?,?,?,?,?)`,[incidenceId,adminId,batchId,action,result,now]);
+  }
+  async function adminStop({incidenceId,adminId}={}) {
+    if(!strictId(incidenceId))throw error('INVALID_SELECTION',400);
+    return transaction(async()=>{await requireAdmin(adminId);const now=clock();
+      const row=await get('SELECT id,state,email_ciphertext IS NOT NULL has_email FROM notification_subscriptions WHERE incidencia_id=?',[incidenceId]);
+      if(!row?.has_email)return {ok:false,status:'not-available'};
+      if(await stopDelivery(row.id,now,'admin-stop',true))await audit(incidenceId,adminId,'stop','stopped',now);
+      return {ok:true,status:'stopped'};});
+  }
+  async function adminErase({incidenceId,adminId,email}={}) {
+    if(!strictId(incidenceId))throw error('INVALID_SELECTION',400);
+    return transaction(async()=>{await requireAdmin(adminId);const now=clock();
+      const row=await get('SELECT id,email_ciphertext,state FROM notification_subscriptions WHERE incidencia_id=?',[incidenceId]);
+      if(email!==undefined){const normalized=normalizeEmail(email);if(!normalized||!row?.email_ciphertext||!secureEqual(unseal(row.email_ciphertext,row.id),normalized))return {ok:false,status:'not-available'};}
+      if(!row?.email_ciphertext)return {ok:true,status:'erased'};
+      await terminal(row.id,now);await audit(incidenceId,adminId,email===undefined?'erase':'match_erase','erased',now);
+      return {ok:true,status:'erased'};});
+  }
+  async function queueCapacity(current) {
+    const {n}=await get("SELECT COUNT(*) n FROM notification_jobs WHERE kind='manual' AND state IN ('pending','claimed')");
+    return Math.max(0,current.manualQueueLimit-n);
+  }
+  const addCount=(counts,reason,n=1)=>{if(n)counts[reason]=(counts[reason]||0)+n;};
+  async function previewManualBatch({incidenceIds,adminId}={}) {
+    return transaction(async()=>{await requireAdmin(adminId);const current=await policy(),now=clock();
+      const ids=selection(incidenceIds,current.manualBatchLimit),rows=await adminRows(ids),counts={},eligibleIds=[];
+      for(const id of ids){const reason=classifyManual(rows.get(id),now,current);addCount(counts,reason);if(reason==='eligible')eligibleIds.push(id);}
+      const capacity=await queueCapacity(current);
+      return {selected:ids.length,eligibleIds,counts,capacity,canConfirm:eligibleIds.length>0&&eligibleIds.length<=capacity};},{write:false});
+  }
+  async function scheduleManualBatch({incidenceIds,eligibleIds,adminId,batchId}={}) {
+    if(typeof batchId!=='string'||!idPattern.test(batchId))throw error('INVALID_SELECTION',400);
+    return transaction(async()=>{await requireAdmin(adminId);
+      const previous=await get('SELECT actor_id,result_json FROM notification_admin_batches WHERE batch_id=?',[batchId]);
+      if(previous){if(Number(previous.actor_id)!==Number(adminId))throw error('FORBIDDEN',403);return JSON.parse(previous.result_json);}
+      const current=await policy(),now=clock(),ids=selection(incidenceIds,current.manualBatchLimit),preview=selection(eligibleIds,current.manualBatchLimit,true),selected=new Set(ids);
+      if(preview.some(id=>!selected.has(id)))throw error('INVALID_SELECTION',400);
+      const rows=await adminRows(preview),counts={},eligible=[];
+      addCount(counts,'excluded-preview',ids.length-preview.length);
+      for(const id of preview){const row=rows.get(id),reason=classifyManual(row,now,current);if(reason==='eligible')eligible.push(row);else addCount(counts,reason);}
+      const capacity=await queueCapacity(current),rejected=eligible.length>capacity;
+      if(rejected)addCount(counts,'queue-capacity',eligible.length);else addCount(counts,'queued',eligible.length);
+      const result={selected:ids.length,counts,queued:rejected?0:eligible.length,rejected,capacity};
+      // Save before child audit rows (FK); all changes roll back together on any failure.
+      // Excluded attempts are aggregated only; keep no per-incident record of actions not taken.
+      await run('INSERT INTO notification_admin_batches(batch_id,actor_id,created_at,result_json) VALUES(?,?,?,?)',[batchId,adminId,now,JSON.stringify(result)]);
+      if(!rejected)for(const row of eligible){if(await newJob(row.id,'manual',now)!==1)throw error('QUEUE_CONFLICT',409);await audit(row.incidence_id,adminId,'schedule_manual','queued',now,batchId);}
+      return result;});
+  }
+  async function budgetFor(fp,now) {
+    return get(`SELECT COALESCE(SUM(CASE WHEN email_fingerprint=? THEN claims ELSE 0 END),0) recipient,
+      COALESCE(SUM(CASE WHEN email_fingerprint=? THEN manual_claims ELSE 0 END),0) recipient_manual,
+      COALESCE(SUM(claims),0) total,COALESCE(SUM(manual_claims),0) manual FROM notification_send_limits WHERE hour_bucket>=?`,[fp,fp,Math.floor(now/3600)-24]);
+  }
+  async function closurePriority(fp) {
+    return Boolean(await get(`SELECT 1 FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id
+      WHERE s.email_fingerprint=? AND s.state='active' AND i.estado='solucionada' AND COALESCE(i.cierre_origen,'')!='autor'
+      AND NOT EXISTS(SELECT 1 FROM notification_jobs j WHERE j.subscription_id=s.id AND j.kind='closure' AND j.state IN ('sent','failed','unknown','skipped')) LIMIT 1`,[fp]));
+  }
+  async function manualCandidates(now,current) {
+    if(!current.manualEnabled)return [];
+    const overall=await budgetFor('',now),remaining=Math.min(current.manualDailyLimit-overall.manual,180-overall.total);
+    if(remaining<=0)return [];
+    const rows=await all(`SELECT j.subscription_id,s.incidencia_id,s.email_fingerprint FROM notification_jobs j JOIN notification_subscriptions s ON s.id=j.subscription_id WHERE j.kind='manual' AND j.state='pending' AND j.due_at<=? ORDER BY j.created_at,j.id LIMIT 250`,[now]);
+    const projected=await adminRows(rows.map(r=>r.incidencia_id)),seen=new Set(),ids=[];
+    for(const row of rows){const fp=row.email_fingerprint;if(seen.has(fp)||classifyManual(projected.get(row.incidencia_id),now,current,{queued:true})!=='eligible')continue;
+      const b=await budgetFor(fp,now);if(b.recipient>=2||b.recipient_manual>=1||await closurePriority(fp))continue;
+      ids.push(row.subscription_id);seen.add(fp);if(ids.length>=remaining)break;
+    }
+    return ids;
+  }
   async function candidates({ after = '', limit = 50 } = {}) {
-    if (!config.enabled) return { items: [] };
     return transaction(async () => {
+      const current=await policy();if(!current.enabled)return {items:[]};
       const now=clock(); await cleanup(now);
+      const manualIds=await manualCandidates(now,current);const manualSet=new Map(manualIds.map((id,i)=>[id,i]));
       const cursor = idPattern.test(after) ? after : '';
       const size=Math.max(1,Math.min(100,Number.parseInt(limit,10)||50));
       const rows=await all(`${factSQL} WHERE s.state='active' AND s.id>? AND (
         (i.estado='solucionada' AND COALESCE(i.cierre_origen,'')!='autor' AND NOT EXISTS(SELECT 1 FROM notification_jobs j WHERE j.subscription_id=s.id AND j.kind='closure' AND (j.state!='pending' OR j.due_at>?))) OR
         (i.estado='activa' AND ((s.reminder_at<=? AND NOT EXISTS(SELECT 1 FROM notification_jobs j WHERE j.subscription_id=s.id AND j.kind='reminder' AND (j.state!='pending' OR j.due_at>?))) OR
           (EXISTS(SELECT 1 FROM reportes_solucion r WHERE r.incidencia_id=s.incidencia_id AND r.id>s.baseline_vote_id AND r.es_autor=0) AND NOT EXISTS(SELECT 1 FROM notification_jobs j WHERE j.subscription_id=s.id AND j.kind='event' AND (j.state!='pending' OR j.due_at>?)))))
-      ) ORDER BY s.id LIMIT ?`,[cursor,now,now,now,now,size]);
+        ${manualIds.length?`OR s.id IN (${manualIds.map(()=>'?').join(',')})`:''}
+      ) ORDER BY s.id LIMIT ?`,[cursor,now,now,now,now,...manualIds,size]);
       const items=[];
-      for(const row of rows) { row.jobs=await all('SELECT kind,state FROM notification_jobs WHERE subscription_id=?',[row.id]); items.push(facts(row)); }
+      for(const row of rows) { row.jobs=await all('SELECT kind,state FROM notification_jobs WHERE subscription_id=?',[row.id]);row.manualEligible=manualSet.has(row.id);row.manualOrder=manualSet.get(row.id);items.push(facts(row)); }
       return {items,nextCursor: rows.length===size?rows[rows.length-1].id:null, now};
     });
   }
@@ -169,14 +349,14 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     await run('INSERT OR IGNORE INTO notification_actions(id,job_id,subscription_id,incidencia_id,created_at,expires_at) VALUES(?,?,?,?,?,?)',[newId(),job.id,row.id,row.incidencia_id,now,now+7*DAY]);
     return get('SELECT id FROM notification_actions WHERE job_id=?',[job.id]);
   }
-  async function payload(row, job, email, claimId, action) {
+  async function payload(row, job, email, claimId, action,current,now) {
     // Identification is read only after an eligible delivery is claimed, never exposed in candidates.
     const incident=await get('SELECT i.nombre,i.direccion_json,t.nombre AS tipo FROM incidencias i JOIN tipos_incidencias t ON i.tipo_id=t.id WHERE i.id=?',[row.incidencia_id]);
-    const images=config.includePublicPhoto===false?[]:await all('SELECT ruta_imagen FROM imagenes_incidencias WHERE incidencia_id=? ORDER BY id LIMIT 2',[row.incidencia_id]);
-    const context=incidentContext(incident,images,config);
+    const images=current.includePublicPhoto===false?[]:await all('SELECT ruta_imagen FROM imagenes_incidencias WHERE incidencia_id=? ORDER BY id LIMIT 2',[row.incidencia_id]);
+    const context=incidentContext(incident,images,current);
     const token=makeToken('comprobacion',action.id);
     const links={incident:`${config.baseURL}/i/${row.incidencia_id}`,cancel:link('cancelar',row.id),yes:`${config.baseURL}/comprobar#choice=si&token=${token}`,no:`${config.baseURL}/comprobar#choice=no&token=${token}`};
-    return {jobId:job.id,claimId,kind:job.kind,email,...notificationEmail({kind:job.kind,context,links,config})};
+    return {jobId:job.id,claimId,kind:job.kind,email,...notificationEmail({kind:job.kind,context,links,config:current,ageDays:Math.max(0,Math.floor((now-row.created_at)/DAY))})};
   }
   async function respond({token,choice}={}) {
     const id=findId('comprobacion',token);
@@ -193,14 +373,17 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     });
   }
   async function claim({ subscriptionId,kind,eventId }={}) {
-    if (!config.enabled || !['event','reminder','closure'].includes(kind) || !idPattern.test(String(subscriptionId||''))) return null;
+    if (!['event','reminder','closure','manual'].includes(kind) || !idPattern.test(String(subscriptionId||''))) return null;
     return transaction(async () => {
+      const current=await policy();if(!current.enabled)return null;
       const now=clock(); await cleanup(now);
       const id=subscriptionId;
       const row=await getFacts(id);
       if(!row||row.state!=='active'||!['activa','solucionada'].includes(row.incident_state))return null;
       if(await get("SELECT id FROM notification_jobs WHERE subscription_id=? AND state='claimed' AND kind<>?",[id,kind]))return null;
-      if(kind==='event'){
+      if(kind==='manual'){
+        if((await manualCandidates(now,current))[0]!==id)return null;
+      } else if(kind==='event'){
         if(!eventEligible(row))return null;
         if(Number(eventId)!==row.first_vote)return null;
       } else if(kind==='closure'){
@@ -208,29 +391,31 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
         const first=await get("SELECT state FROM notification_jobs WHERE subscription_id=? AND kind='event'",[id]);
         if(first?.state==='claimed')return null; // Finish the earlier claim, then report actual closure at most once.
         if(!first)await newJob(id,'event',now,'skipped');
-        else if(first.state==='pending')await run("UPDATE notification_jobs SET state='skipped' WHERE subscription_id=? AND kind='event' AND state='pending'",[id]);
+        else if(first.state==='pending'){await run("UPDATE notification_jobs SET state='skipped' WHERE subscription_id=? AND kind='event' AND state='pending'",[id]);await snapshot(id,now);}
       } else {
         if(row.incident_state!=='activa'||row.reminder_at>now)return null;
         const eventJob=await get(`SELECT state,claimed_at,sent_at FROM notification_jobs WHERE subscription_id=? AND kind='event'`,[id]);
         if(eventEligible(row)&&(!eventJob||!FINAL.has(eventJob.state)))return null;
         if(eventJob && ['sent','unknown'].includes(eventJob.state) && Math.max(eventJob.sent_at||0,eventJob.claimed_at||0)>now-DAY){await newJob(id,'reminder',now,'skipped');return null;}
       }
-      await newJob(id,kind,now);
+      if(kind!=='manual')await newJob(id,kind,now);
       const job=await get('SELECT * FROM notification_jobs WHERE subscription_id=? AND kind=?',[id,kind]);
       if(!job||job.state!=='pending'||job.due_at>now)return null;
       const contact=await get('SELECT email_ciphertext,email_fingerprint FROM notification_subscriptions WHERE id=?',[id]);
       if(!contact?.email_ciphertext)return null;
       const hour=Math.floor(now/3600);
-      const budget=await get(`SELECT COALESCE(SUM(CASE WHEN email_fingerprint=? THEN claims ELSE 0 END),0) recipient,COALESCE(SUM(claims),0) total FROM notification_send_limits WHERE hour_bucket>=?`,[contact.email_fingerprint,hour-24]);
+      const budget=await budgetFor(contact.email_fingerprint,now);
       // The unverified recipient can be mistyped; bound actual attempts even after prior subscriptions are erased.
       if(budget.recipient>=3||budget.total>=200)return null;
+      if(kind==='manual'&&(budget.recipient>=2||budget.recipient_manual>=1||budget.total>=180||budget.manual>=current.manualDailyLimit||await closurePriority(contact.email_fingerprint)))return null;
       const email=unseal(contact.email_ciphertext,id);
       const claimId=newId();
       const changed=await run(`UPDATE notification_jobs SET state='claimed',claim_id=?,claimed_at=?,lease_until=?,attempts=attempts+1 WHERE id=? AND state='pending'`,[claimId,now,now+LEASE_SECONDS,job.id]);
       if(changed.changes!==1)return null;
-      await run(`INSERT INTO notification_send_limits(email_fingerprint,hour_bucket,claims) VALUES(?,?,1) ON CONFLICT(email_fingerprint,hour_bucket) DO UPDATE SET claims=claims+1`,[contact.email_fingerprint,hour]);
+      await run(`INSERT INTO notification_send_limits(email_fingerprint,hour_bucket,claims,manual_claims) VALUES(?,?,1,?) ON CONFLICT(email_fingerprint,hour_bucket) DO UPDATE SET claims=claims+1,manual_claims=manual_claims+excluded.manual_claims`,[contact.email_fingerprint,hour,kind==='manual'?1:0]);
+      await snapshot(id,now);
       const action=await ensureAction(row,job,now);
-      return await payload(row,job,email,claimId,action);
+      return await payload(row,job,email,claimId,action,current,now);
     });
   }
   async function ack({jobId,claimId,outcome}={}) {
@@ -241,17 +426,18 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       if(!job)return true; // Expired/retired jobs never revive; repeat ack harmless.
       if(!secureEqual(job.claim_id,claimId))return false;
       if(job.state!=='claimed')return true; // Late or repeated ack cannot requeue or duplicate.
-      const state=outcome==='accepted'?'sent':outcome==='unknown'?'unknown':job.attempts<2?'pending':'failed';
+      const state=outcome==='accepted'?'sent':outcome==='unknown'?'unknown':job.kind!=='manual'&&job.attempts<2?'pending':'failed';
       await run(`UPDATE notification_jobs SET state=?,due_at=?,lease_until=NULL,sent_at=? WHERE id=? AND state='claimed'`,[state,now+300,state==='sent'?now:null,jobId]);
       if(['event','closure'].includes(job.kind) && ['sent','unknown'].includes(state)){
         const sub=await get('SELECT reminder_at FROM notification_subscriptions WHERE id=?',[job.subscription_id]);
         if(sub&&sub.reminder_at<=now){await newJob(job.subscription_id,'reminder',now,'skipped');await run("UPDATE notification_jobs SET state='skipped' WHERE subscription_id=? AND kind='reminder' AND state='pending'",[job.subscription_id]);}
       }
+      await snapshot(job.subscription_id,now);
       await cleanup(now);
       return true;
     });
   }
-  return {subscribe,cancel,respond,candidates,claim,ack,cleanup:()=>transaction(()=>cleanup(clock())),close:async()=>{await ready;await tail;await new Promise((resolve,reject)=>connection.close(e=>e?reject(e):resolve()));}};
+  return {subscribe,cancel,respond,candidates,claim,ack,enableManualConsent,adminSummary,adminListSummaries,adminStop,adminErase,previewManualBatch,scheduleManualBatch,cleanup:()=>transaction(()=>cleanup(clock())),close:async()=>{await ready;await tail;await new Promise((resolve,reject)=>connection.close(e=>e?reject(e):resolve()));}};
 }
 
 module.exports={ createNotificationService, normalizeEmail, DAY };

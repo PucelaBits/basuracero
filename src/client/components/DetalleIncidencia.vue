@@ -225,7 +225,19 @@
             <span>{{ incidencia.avisos_externos }}</span>
           </span>
         </v-btn>
+        <v-btn v-if="puedeConsentirAdicional && !consentimientoAdicionalSolicitado" variant="text" size="small" class="mt-2" @click="mostrarConsentimientoAdicional = true">Recibir un recordatorio adicional</v-btn>
       </v-card-actions>
+      <v-dialog v-model="mostrarConsentimientoAdicional" max-width="400">
+        <v-card>
+          <v-card-title class="text-wrap">Recordatorio adicional</v-card-title>
+          <v-card-text>Si sigue pendiente mucho tiempo, autorizas un único aviso adicional por correo, al menos 30 días después del anterior. Solo se aplica si ya tienes avisos activos para esta incidencia. Puedes cancelar o eliminar tu correo desde los enlaces de los mensajes.</v-card-text>
+          <v-card-actions>
+            <v-btn variant="text" @click="mostrarConsentimientoAdicional = false">Cancelar</v-btn>
+            <v-spacer />
+            <v-btn color="primary" :loading="consentimientoAdicionalEnCurso" :disabled="consentimientoAdicionalEnCurso" @click="consentirAdicional">Autorizar</v-btn>
+          </v-card-actions>
+        </v-card>
+      </v-dialog>
 
       <v-dialog v-model="mostrarDialogoExito" max-width="400">
         <v-card>
@@ -452,6 +464,36 @@ export default {
     const captchaWidgetInadecuado = ref(null);
     const mostrarDialogoExito = ref(false);
     const notificationStatus = computed(() => (runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true') ? route.query.notificationStatus : undefined);
+    const mostrarConsentimientoAdicional = ref(false);
+    const consentimientoAdicionalEnCurso = ref(false);
+    const consentimientoAdicionalSolicitado = ref(false);
+    const puedeConsentirAdicional = computed(() =>
+      (runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true') &&
+      (runtimeConfig.NOTIFICATIONS_MANUAL_ENABLED === true || runtimeConfig.NOTIFICATIONS_MANUAL_ENABLED === 'true') &&
+      runtimeConfig.NOTIFICATIONS_MANUAL_CONSENT_VERSION === 'v5-manual-extra' &&
+      props.incidencia?.estado === 'activa' && Boolean(localStorage.getItem(`incidencia_${props.incidencia.id}`))
+    );
+    watch(() => props.incidencia?.id, () => { consentimientoAdicionalSolicitado.value = false; mostrarConsentimientoAdicional.value = false; });
+    const consentirAdicional = async () => {
+      if (!puedeConsentirAdicional.value || consentimientoAdicionalEnCurso.value) return;
+      consentimientoAdicionalEnCurso.value = true;
+      try {
+        await axios.post('/api/notificaciones/consentir-adicional', {
+          incidenciaId: props.incidencia.id,
+          codigoUnico: localStorage.getItem(`incidencia_${props.incidencia.id}`),
+          consent: true,
+          policyVersion: 'v5-manual-extra'
+        });
+        consentimientoAdicionalSolicitado.value = true;
+        mostrarConsentimientoAdicional.value = false;
+        snackbarText.value = 'Preferencia registrada si tus avisos siguen activos.';
+      } catch (_) {
+        snackbarText.value = 'No se ha podido registrar la preferencia. Inténtalo más tarde.';
+      } finally {
+        consentimientoAdicionalEnCurso.value = false;
+        snackbar.value = true;
+      }
+    };
     const imagenSeleccionadaIndex = ref(0);
     const snackbar = ref(false);
     const snackbarText = ref('');
@@ -934,6 +976,11 @@ export default {
       geoLink,
       mostrarDialogoExito,
       notificationStatus,
+      mostrarConsentimientoAdicional,
+      consentimientoAdicionalEnCurso,
+      consentimientoAdicionalSolicitado,
+      puedeConsentirAdicional,
+      consentirAdicional,
       cerrarDialogoExito,
       clickGeoLink,
       imagenSeleccionadaIndex,

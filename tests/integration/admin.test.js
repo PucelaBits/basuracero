@@ -502,7 +502,8 @@ describe('Panel admin', () => {
     expect(page.text).toContain('id="whatsapp-dependent-fields" hidden');
     expect(page.text).toContain("dependentFields.hidden = !enabled");
     expect(page.text).not.toContain('<h2>Apariencia</h2>');
-    expect((page.text.match(/data-settings-save aria-label/g) || []).length).toBe(5);
+    expect((page.text.match(/data-settings-save aria-label/g) || []).length).toBe(6);
+    expect(page.text).toContain('Avisos por correo');
     expect(page.text).not.toContain('Guardar configuración');
     expect(page.text).toContain('Reporte por WhatsApp');
     expect(page.text).toContain('Votos mínimos para considerar una incidencia como solucionada');

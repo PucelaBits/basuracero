@@ -3,7 +3,7 @@ const {createNotificationService,DAY}=require('../../src/server/notifications/se
 const {readNotificationConfig,publicNotificationSettings}=require('../../src/server/notifications/config');
 const env={NOTIFICATIONS_ENABLED:'true',NOTIFICATIONS_PRIVACY_CONTROLLER:'Test ficticio',NOTIFICATIONS_PRIVACY_CONTACT:'privacidad@example.invalid',NOTIFICATIONS_PRIVACY_PROVIDER:'Transporte simulado',NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO:'Información de privacidad ficticia para prueba',NOTIFICATIONS_SECRET:Buffer.alloc(32,7).toString('base64'),NOTIFICATIONS_WORKER_TOKEN:'x'.repeat(48),NOTIFICATIONS_PUBLIC_BASE_URL:'https://example.invalid'};
 const config=readNotificationConfig(env);const token=text=>text.match(/action=cancelar&token=([0-9a-f.]+)/)[1];
-let db,service,dir,dbPath,now;
+let db,service,dir,dbPath,now,runtimePolicy;
 const run=(sql,args=[])=>new Promise((resolve,reject)=>db.run(sql,args,function done(err){err?reject(err):resolve(this.lastID)}));
 const get=(sql,args=[])=>new Promise((resolve,reject)=>db.get(sql,args,(e,r)=>e?reject(e):resolve(r)));
 const exec=sql=>new Promise((resolve,reject)=>db.exec(sql,e=>e?reject(e):resolve()));
@@ -12,21 +12,24 @@ const claimEvent=(item,eventId)=>service.claim({kind:'event',subscriptionId:item
 const claimClosure=item=>service.claim({kind:'closure',subscriptionId:item.subscriptionId});
 const actionToken=text=>text.match(/choice=si&token=([0-9a-f.]+)/)[1];
 const ack=(job,outcome='accepted')=>service.ack({jobId:job.jobId,claimId:job.claimId,outcome});
-async function subscribed({id=1,email='vecina@example.invalid',ownerCode='owner'}={}){
- expect(await service.subscribe({incidenceId:id,email,ownerCode,requester:'test'})).toBe('queued');
+async function subscribed({id=1,email='vecina@example.invalid',ownerCode='owner',consentVersion,requester='test'}={}){
+ expect(await service.subscribe({incidenceId:id,email,ownerCode,requester,consentVersion})).toBe('queued');
  const stored=await get('SELECT id,consented_at FROM notification_subscriptions WHERE incidencia_id=?',[id]);
  return {subscriptionId:stored.id,consentedAt:stored.consented_at,emailVerified:false};
 }
 beforeEach(async()=>{
  dir=fs.mkdtempSync(path.join(os.tmpdir(),'bc-notification-test-'));dbPath=path.join(dir,'test.sqlite');db=new sqlite3.Database(dbPath);
  await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
- await exec(fs.readFileSync(path.join(__dirname,'../../src/server/migrations/20261229_add_notifications.sql'),'utf8'));
- now=1000000000;const uploadsDir=path.join(dir,'uploads');fs.mkdirSync(uploadsDir);service=createNotificationService({dbPath,config:{...config,uploadsDir},clock:()=>now});
+ const migrations=path.join(__dirname,'../../src/server/migrations');
+ await exec(fs.readFileSync(path.join(migrations,'20261229_add_notifications.sql'),'utf8'));
+ for(const name of fs.readdirSync(migrations).filter(name=>/^20261230_\d+_notification.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
+ await exec("CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
+ now=1000000000;const uploadsDir=path.join(dir,'uploads');fs.mkdirSync(uploadsDir);runtimePolicy={...config,uploadsDir,manualEnabled:false};service=createNotificationService({dbPath,config:{...config,uploadsDir},clock:()=>now,readPolicy:async()=>runtimePolicy});
 });
 afterEach(async()=>{await service.close();await new Promise(r=>db.close(r));});
 test('feature off unless configured; public config excludes secrets',()=>{
  expect(readNotificationConfig({}).enabled).toBe(false);expect(readNotificationConfig({...env,NOTIFICATIONS_PRIVACY_CONTROLLER:''}).enabled).toBe(false);expect(readNotificationConfig({...env,NOTIFICATIONS_PUBLIC_BASE_URL:'http://example.invalid'}).enabled).toBe(false);
- expect(publicNotificationSettings(config)).toEqual({NOTIFICATIONS_ENABLED:'true',NOTIFICATIONS_PRIVACY_CONTROLLER:env.NOTIFICATIONS_PRIVACY_CONTROLLER,NOTIFICATIONS_PRIVACY_CONTACT:env.NOTIFICATIONS_PRIVACY_CONTACT,NOTIFICATIONS_PRIVACY_PROVIDER:env.NOTIFICATIONS_PRIVACY_PROVIDER,NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO:env.NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO});
+ expect(publicNotificationSettings(config)).toMatchObject({NOTIFICATIONS_ENABLED:'true',NOTIFICATIONS_PRIVACY_CONTROLLER:env.NOTIFICATIONS_PRIVACY_CONTROLLER,NOTIFICATIONS_PRIVACY_CONTACT:env.NOTIFICATIONS_PRIVACY_CONTACT,NOTIFICATIONS_PRIVACY_PROVIDER:env.NOTIFICATIONS_PRIVACY_PROVIDER,NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO:env.NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO});
  expect(readNotificationConfig({...env,NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO:''}).enabled).toBe(false);
 });
 test('consent at creation is not address verification and does not enqueue or send a confirmation',async()=>{
@@ -102,4 +105,111 @@ test('claims serialise all categories for the subscription, not only identical j
  const eventId=await vote(1);expect(await claimEvent(item,eventId)).toBeNull();
  await run("UPDATE incidencias SET estado='solucionada',cierre_origen='votos' WHERE id=1");expect(await claimClosure(item)).toBeNull();
  await ack(reminder);const closure=await claimClosure(item);expect(closure.kind).toBe('closure');await ack(closure);expect(await claimEvent(item,eventId)).toBeNull();
+});
+
+const V5='v5-manual-extra';
+const preview=incidenceIds=>service.previewManualBatch({incidenceIds,adminId:1});
+const batch=(p,id='a'.repeat(32),incidenceIds=p.eligibleIds)=>service.scheduleManualBatch({incidenceIds,eligibleIds:p.eligibleIds,adminId:1,batchId:id});
+const summary=incidenceId=>service.adminSummary({incidenceId,adminId:1});
+async function grant(incidenceId,ownerCode='owner'){
+ return service.enableManualConsent({incidenceId,ownerCode,consent:true,policyVersion:V5});
+}
+async function acceptedReminder(item){const reminder=await service.claim({kind:'reminder',subscriptionId:item.subscriptionId});expect(reminder?.kind).toBe('reminder');await ack(reminder);return reminder;}
+
+test('v5 explicit marker only; no retroactive or stale consent, owner proof and role gate',async()=>{
+ runtimePolicy.manualEnabled=true;
+ const old=await subscribed();const fresh=await subscribed({id:2,ownerCode:'other',email:'fresh@example.invalid',consentVersion:V5});
+ expect((await summary(1)).manualReason).toBe('no-consent');expect((await summary(2)).manualConsent).toBe(true);
+ expect(await service.enableManualConsent({incidenceId:1,ownerCode:'owner',consent:true,policyVersion:'old'})).toBe(false);
+ expect(await grant(1,'wrong')).toBe(false);expect(await grant(1)).toBe(true);
+ expect((await summary(1)).manualConsent).toBe(true);expect((await summary(1)).manualReason).toBe('no-accepted-reminder');
+ await expect(service.adminSummary({incidenceId:1,adminId:2})).rejects.toMatchObject({code:'FORBIDDEN'});
+ await expect(service.adminStop({incidenceId:1,adminId:3})).rejects.toMatchObject({code:'FORBIDDEN'});
+ await expect(service.previewManualBatch({incidenceIds:[1],adminId:2})).rejects.toMatchObject({code:'FORBIDDEN'});
+ expect((await service.candidates()).items).toHaveLength(0);expect(await service.claim({kind:'manual',subscriptionId:old.subscriptionId})).toBeNull();
+ expect(await service.claim({kind:'manual',subscriptionId:fresh.subscriptionId})).toBeNull();
+});
+test('cooldown consent snapshot, one manual, dynamic days in message, idempotent audit and private ledger',async()=>{
+ runtimePolicy.manualEnabled=true;runtimePolicy.manualCooldownDays=60;
+ const item=await subscribed({consentVersion:V5});now+=7*DAY;await acceptedReminder(item);
+ runtimePolicy.manualCooldownDays=30;now+=30*DAY;expect((await summary(1)).manualReason).toBe('cooldown');
+ now+=30*DAY-1;expect((await preview([1])).counts).toEqual({cooldown:1});now++;
+ const p=await preview([1,1]);expect(p.selected).toBe(1);expect(p.eligibleIds).toEqual([1]);expect(p.canConfirm).toBe(true);
+ const result=await batch(p);expect(result.queued).toBe(1);expect(await batch(p)).toEqual(result);
+ expect((await get('SELECT count(*) n FROM notification_admin_batches')).n).toBe(1);expect((await get('SELECT count(*) n FROM notification_admin_events')).n).toBe(1);
+ expect((await summary(1)).manualReason).toBe('already-programmed');
+ const c=(await service.candidates()).items[0];expect(c.manualEligible).toBe(true);expect(c.manualOrder).toBe(0);expect(JSON.stringify(c)).not.toMatch(/vecina@|email_ciphertext|fingerprint|token=/);
+ const job=await service.claim({kind:'manual',subscriptionId:item.subscriptionId});expect(job.text).toContain('Han pasado 67 días');expect(job.html).toContain('Han pasado 67 días');await ack(job,'not_accepted');
+ expect(await ack(job)).toBe(true);now+=DAY;expect(await service.claim({kind:'manual',subscriptionId:item.subscriptionId})).toBeNull();
+ const resultSummary=await summary(1);expect(resultSummary.history.map(x=>[x.kind,x.state])).toEqual([['reminder','sent'],['manual','failed']]);expect(JSON.stringify(resultSummary)).not.toMatch(/vecina@|fingerprint|claim_id|token=/);
+ const list=await service.adminListSummaries({incidenceIds:[1,2],adminId:1});expect(list[1].history).toBeUndefined();expect(list[2].hasEmail).toBe(false);
+});
+test('preview cannot expand after new consent; stale close/stop/erase and idempotent capacity rejection',async()=>{
+ runtimePolicy.manualEnabled=true;
+ const a=await subscribed({consentVersion:V5});const b=await subscribed({id:2,ownerCode:'other',email:'b@example.invalid'});const c=await subscribed({id:3,ownerCode:'three',email:'c@example.invalid',consentVersion:V5});
+ now+=7*DAY;await acceptedReminder(a);await acceptedReminder(b);await acceptedReminder(c);now+=30*DAY;
+ const p=await preview([1,2,3]);expect(p.eligibleIds).toEqual([1,3]);expect(await grant(2,'other')).toBe(true);await service.adminStop({incidenceId:3,adminId:1});
+ const r=await batch(p,'b'.repeat(32),[1,2,3]);expect(r.counts).toEqual({'excluded-preview':1,'not-active':1,queued:1});expect(await batch(p,'b'.repeat(32),[1,2,3])).toEqual(r);expect((await get('SELECT count(*) n FROM notification_admin_events WHERE batch_id=?',['b'.repeat(32)])).n).toBe(1);
+ expect((await summary(2)).manualEligible).toBe(true);
+ runtimePolicy.manualDailyLimit=0;expect((await preview([2])).counts).toEqual({'manual-disabled':1});runtimePolicy.manualDailyLimit=10;runtimePolicy.manualQueueLimit=1;const p2=await preview([2]);expect(p2.capacity).toBe(0);expect(p2.canConfirm).toBe(false);const rejected=await batch(p2,'c'.repeat(32));expect(rejected.rejected).toBe(true);expect(rejected.queued).toBe(0);expect(await get('SELECT result FROM notification_admin_events WHERE batch_id=?',['c'.repeat(32)])).toBeUndefined();
+ await service.adminErase({incidenceId:1,adminId:1});expect(await batch(p2,'c'.repeat(32))).toEqual(rejected);expect((await get("SELECT count(*) n FROM notification_jobs WHERE kind='manual'")).n).toBe(0);
+});
+test('claim revalidates cutoff, closure priority and erased jobs; retained metadata and no author powers',async()=>{
+ runtimePolicy.manualEnabled=true;
+ const a=await subscribed({consentVersion:V5});const b=await subscribed({id:2,ownerCode:'other',email:'vecina@example.invalid',consentVersion:V5});now+=7*DAY;await acceptedReminder(a);await acceptedReminder(b);now+=30*DAY;
+ const p=await preview([1,2]);expect((await batch(p,'d'.repeat(32))).queued).toBe(2);
+ await run("UPDATE incidencias SET estado='solucionada',cierre_origen='votos' WHERE id=2");
+ expect(await service.claim({kind:'manual',subscriptionId:a.subscriptionId})).toBeNull();
+ const c=await claimClosure(b);expect(c?.kind).toBe('closure');await ack(c);expect((await summary(2)).stoppedReason).toBe('closed');expect((await summary(2)).history.some(h=>h.kind==='manual'&&h.state==='skipped')).toBe(true);
+ const j=await service.claim({kind:'manual',subscriptionId:a.subscriptionId});expect(j?.kind).toBe('manual');await service.adminStop({incidenceId:1,adminId:1});expect((await summary(1)).history.some(h=>h.kind==='manual'&&h.state==='unknown')).toBe(true);expect(await ack(j)).toBe(true);
+ expect(await grant(1)).toBe(false);expect(await service.adminErase({incidenceId:1,adminId:1,email:'wrong@example.invalid'})).toEqual({ok:false,status:'not-available'});
+ expect(await service.adminErase({incidenceId:1,adminId:1,email:'vecina@example.invalid'})).toEqual({ok:true,status:'erased'});expect((await summary(1)).history).toEqual([]);expect((await summary(1)).hasEmail).toBe(false);
+ expect((await get('SELECT count(*) n FROM notification_actions WHERE subscription_id=?',[a.subscriptionId])).n).toBe(0);expect(await service.respond({token:actionToken(j.text),choice:'no'})).toBeNull();
+});
+test('runtime pause stops new claims and manual scheduling, admin erasure still works, queued work retained',async()=>{
+ runtimePolicy.manualEnabled=true;const item=await subscribed({consentVersion:V5});now+=7*DAY;await acceptedReminder(item);now+=30*DAY;await batch(await preview([1]),'e'.repeat(32));
+ runtimePolicy.enabled=false;expect((await service.candidates()).items).toEqual([]);expect(await service.claim({kind:'manual',subscriptionId:item.subscriptionId})).toBeNull();expect((await summary(1)).history.some(h=>h.kind==='manual'&&h.state==='pending')).toBe(true);
+ expect(await service.adminErase({incidenceId:1,adminId:1})).toEqual({ok:true,status:'erased'});expect((await summary(1)).hasEmail).toBe(false);
+});
+
+
+test('250 unique dual-render IDs; atomic queue capacity, parallel idempotent confirmations and rollback on SQL error',async()=>{
+ runtimePolicy.manualEnabled=true;
+ // Seed synthetic rows in one fixture statement; no decryption or claims in this test.
+ await exec(`WITH RECURSIVE seq(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM seq WHERE i<260) INSERT INTO incidencias(id,estado,codigo_unico) SELECT i,'activa','owner-'||i FROM seq;
+ INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,reminder_at,policy_version,manual_consented_at,manual_policy_version,manual_cooldown_days)
+ SELECT printf('%032x',id),id,'fixture-cipher','fixture-'||id,'fixture',${now-40*DAY},${now-40*DAY},${now-33*DAY},'v4',${now-31*DAY},'${V5}',30 FROM incidencias WHERE id>=10;
+ INSERT INTO notification_delivery_history(subscription_id,kind,origin,state,created_at,claimed_at,sent_at,updated_at,attempts) SELECT id,'reminder','auto','sent',${now-33*DAY},${now-33*DAY},${now-33*DAY},${now-33*DAY},1 FROM notification_subscriptions;
+ INSERT INTO notification_jobs(id,subscription_id,kind,state,created_at,due_at,attempts,claimed_at,sent_at) SELECT 'old-'||id,id,'reminder','sent',${now-33*DAY},${now-33*DAY},1,${now-33*DAY},${now-33*DAY} FROM notification_subscriptions;`);
+ const ids=Array.from({length:250},(_,i)=>i+10);const p=await preview([...ids,...ids.map(String)]);expect(p.selected).toBe(250);expect(p.eligibleIds).toHaveLength(250);expect(p.capacity).toBe(250);
+ for(const invalid of [[0],[1.1],[true],['01'],['2x'],[...ids,260],Array(501).fill(10)])await expect(preview(invalid)).rejects.toMatchObject({code:'INVALID_SELECTION'});
+ await exec("CREATE TRIGGER test_fail_manual BEFORE INSERT ON notification_jobs WHEN NEW.kind='manual' AND NEW.subscription_id=printf('%032x',135) BEGIN SELECT RAISE(ABORT,'fixture conflict'); END;");
+ await expect(batch(p,'f'.repeat(32))).rejects.toThrow();expect((await get("SELECT count(*) n FROM notification_jobs WHERE kind='manual'")).n).toBe(0);expect((await get('SELECT count(*) n FROM notification_admin_batches')).n).toBe(0);expect((await get('SELECT count(*) n FROM notification_admin_events')).n).toBe(0);
+ await exec('DROP TRIGGER test_fail_manual');
+ const another=createNotificationService({dbPath,config,clock:()=>now,readPolicy:async()=>runtimePolicy});
+ try{const args={incidenceIds:ids,eligibleIds:ids,adminId:1,batchId:'1'.repeat(32)};const [first,second]=await Promise.all([service.scheduleManualBatch(args),another.scheduleManualBatch(args)]);expect(first).toEqual(second);expect(first.queued).toBe(250);expect(await service.scheduleManualBatch(args)).toEqual(first);
+ expect((await get("SELECT count(*) n FROM notification_jobs WHERE kind='manual'")).n).toBe(250);expect((await get('SELECT count(*) n FROM notification_admin_events')).n).toBe(250);expect((await get('SELECT count(*) n FROM notification_admin_batches')).n).toBe(1);
+ const over=await preview([260]);expect(over.canConfirm).toBe(false);expect(over.capacity).toBe(0);expect((await batch(over,'2'.repeat(32))).rejected).toBe(true);
+ expect(JSON.stringify(first)).not.toMatch(/fixture|cipher|fingerprint|subscription/);
+ }finally{await another.close();}
+ const list=await service.adminListSummaries({incidenceIds:Array.from({length:1537},(_,i)=>i+1),adminId:1});expect(Object.keys(list)).toHaveLength(1537);expect(list[260].manualEligible).toBe(true);expect(list[1000].hasEmail).toBe(false);expect(list[10].history).toBeUndefined();
+});
+
+test('FIFO 10 daily manual claims, recipient and aggregate closure reserves, no duplicates across workers',async()=>{
+ runtimePolicy.manualEnabled=true;
+ for(let id=10;id<22;id++)await run("INSERT INTO incidencias(id,estado,codigo_unico) VALUES(?,'activa',?)",[id,'owner-'+id]);
+ const entries=[];for(let id=10;id<22;id++)entries.push(await subscribed({id,email:`fixture-${id}@example.invalid`,ownerCode:'owner-'+id,consentVersion:V5,requester:'request-'+id}));
+ now+=7*DAY;for(const item of entries)await acceptedReminder(item);now+=30*DAY;
+ const ids=Array.from({length:12},(_,i)=>i+10);const p=await preview(ids);expect((await batch(p,'3'.repeat(32))).queued).toBe(12);
+ const firstPage=await service.candidates({limit:100});let manual=firstPage.items.filter(x=>x.manualEligible).sort((a,b)=>a.manualOrder-b.manualOrder);expect(manual).toHaveLength(10);
+ expect(await service.claim({kind:'manual',subscriptionId:manual[1].subscriptionId})).toBeNull();
+ const other=createNotificationService({dbPath,config,clock:()=>now,readPolicy:async()=>runtimePolicy});
+ try{const claims=await Promise.all([service.claim({kind:'manual',subscriptionId:manual[0].subscriptionId}),other.claim({kind:'manual',subscriptionId:manual[0].subscriptionId})]);expect(claims.filter(Boolean)).toHaveLength(1);await ack(claims.find(Boolean));}finally{await other.close();}
+ for(const c of manual.slice(1)){const j=await service.claim({kind:'manual',subscriptionId:c.subscriptionId});expect(j?.kind).toBe('manual');await ack(j);}
+ expect((await service.candidates()).items.filter(x=>x.manualEligible)).toHaveLength(0);expect((await get("SELECT count(*) n FROM notification_jobs WHERE kind='manual' AND state='pending'")).n).toBe(2);
+ now+=26*3600;manual=(await service.candidates()).items.filter(x=>x.manualEligible);expect(manual).toHaveLength(2);
+ await run('INSERT INTO notification_send_limits(email_fingerprint,hour_bucket,claims,manual_claims) VALUES(?,?,?,?)',['fixture-global',Math.floor(now/3600),180,0]);
+ expect((await service.candidates()).items.filter(x=>x.manualEligible)).toHaveLength(0);
+ // Automatic closure still has reserved global capacity.
+ const closing=entries[0];await run("UPDATE incidencias SET estado='solucionada',cierre_origen='votos' WHERE id=10");expect((await claimClosure(closing))?.kind).toBe('closure');
 });

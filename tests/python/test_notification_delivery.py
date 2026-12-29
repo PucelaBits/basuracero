@@ -23,7 +23,7 @@ class FakeApi:
             self.pages += 1
             return {'now': 8, 'nextCursor': 'next' if self.pages == 1 else None,
                     'items': [{'subscriptionId': f'test-{self.pages}', 'state': 'activa' if self.pages==1 else 'solucionada', 'firstNeighborVoteId': 7, 'reminderAt': 7, 'jobs': {}}]}
-        if body['kind'] not in ('event','reminder','closure'):
+        if body['kind'] not in ('event','reminder','closure','manual'):
             raise AssertionError('No initial confirmation delivery is allowed')
         self.events += 1
         return {'job': {'jobId': str(self.events), 'claimId': 'mock', 'kind': body['kind'], 'email': 'fixture@example.invalid', 'subject': 'fixture', 'text': 'fixture'}}
@@ -39,6 +39,24 @@ class TransportTest(unittest.TestCase):
         claims = [i for i, (path, _) in enumerate(api.calls) if path == 'claim']
         self.assertEqual(api.calls[claims[0] + 1][0], 'ack')
         self.assertEqual(api.calls[claims[-1] + 1][1]['outcome'], 'accepted')
+
+    def test_manual_fifo_after_all_automatic_pages(self):
+        class Mixed(FakeApi):
+            def request(self, route, body=None):
+                if route.startswith('candidates?'):
+                    self.calls.append((route, body))
+                    self.pages += 1
+                    if self.pages == 1:
+                        return {'now': 8, 'nextCursor': 'next', 'items': [
+                            {'subscriptionId': 'later-manual', 'state': 'activa', 'manualEligible': True, 'manualOrder': 1, 'jobs': {'manual': 'pending', 'reminder': 'sent'}},
+                            {'subscriptionId': 'event', 'state': 'activa', 'firstNeighborVoteId': 7, 'jobs': {}}]}
+                    return {'now': 8, 'nextCursor': None, 'items': [
+                        {'subscriptionId': 'first-manual', 'state': 'activa', 'manualEligible': True, 'manualOrder': 0, 'jobs': {'manual': 'pending', 'reminder': 'sent'}},
+                        {'subscriptionId': 'closure', 'state': 'solucionada', 'jobs': {}}]}
+                return super().request(route, body)
+        api = Mixed()
+        worker.tick(api, lambda _job: 'accepted')
+        self.assertEqual([(obj['subscriptionId'],obj['kind']) for route,obj in api.calls if route=='claim'], [('event','event'),('closure','closure'),('first-manual','manual'),('later-manual','manual')])
 
     def test_exception_is_ambiguous_never_retried_by_transport(self):
         api = FakeApi()

@@ -1368,7 +1368,7 @@ async function getIncidenciaDetail(incidenciaId) {
   };
 }
 
-async function getAdminIncidenciasList({ search = '', estado = '', tipoId = '', withSolutionReports = '', sortBy = 'fecha', sortDir = 'desc' } = {}) {
+async function getAdminIncidenciasList({ search = '', estado = '', tipoId = '', withSolutionReports = '', sortBy = 'fecha', sortDir = 'desc', includeAll = false } = {}) {
   const clauses = [];
   const params = [];
 
@@ -1431,7 +1431,7 @@ async function getAdminIncidenciasList({ search = '', estado = '', tipoId = '', 
        )
      ${whereSql}
      ORDER BY ${sortColumn} ${direction}, i.id DESC
-     LIMIT 100`,
+     ${includeAll ? '' : 'LIMIT 100'}`,
     params
   ).then((rows) => rows.map((row) => ({
     ...row,

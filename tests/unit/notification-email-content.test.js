@@ -26,3 +26,10 @@ test('fallback with missing structured location/photo and safe escaping; long su
  const long=incidentContext({nombre:'Vecina\r\nBcc:someone',tipo:'Tipo',direccion_json:JSON.stringify({road:'Calle con un nombre extremadamente largo que no cabe en el asunto del correo'})},[],config);
  const subject=notificationEmail({kind:'event',context:long,links,config}).subject;expect(Array.from(subject).length).toBeLessThanOrEqual(68);expect(subject).not.toMatch(/[\r\n]/);expect(subject.endsWith('?')).toBe(true);
 });
+
+
+test('manual reminder uses real incident age and identical privacy-safe actions/context',()=>{
+ const mail=notificationEmail({kind:'manual',context:context(),links,config,ageDays:67});
+ expect(mail.subject).toBe('María, ¿sigue pendiente tu aviso en Calle de Santiago?');expect(mail.text).toContain('Han pasado 67 días');expect(mail.html).toContain('Han pasado 67 días');
+ expect(mail.text).not.toContain('Han pasado 7 días');expect(mail.html).toContain('Cancela las notificaciones aquí.');expect(mail.html).toContain('src="https://example.invalid/uploads/foto-ejemplo.png"');expect(mail.text).not.toMatch(/123|99999|private@example/);
+});
