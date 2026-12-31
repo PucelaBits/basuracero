@@ -47,15 +47,20 @@ function incidentContext(row,images,config) {
   };
 }
 
-function municipalLinks(value,config) {
+function municipalLinks(value,incident,config) {
   try {
     const u=new URL(value); if(u.origin!==config.baseURL||u.pathname!=='/avisar'||u.search||u.username||u.password||!/^#token=[a-f0-9]{32}\.[a-f0-9]{64}$/.test(u.hash))return null;
-    return {now:`${u.href}&choice=now`,done:`${u.href}&choice=done`};
+    // Opening the public incident dialog is not a privileged action and needs no signed token.
+    // Only the explicit "Ya he avisado" acknowledgment uses the scoped email token.
+    const detail=new URL(incident);
+    if(detail.origin!==config.baseURL||!/^\/i\/[1-9][0-9]*$/.test(detail.pathname)||detail.search||detail.hash||detail.username||detail.password)return null;
+    detail.searchParams.set('avisarAyuntamiento','1');
+    return {now:detail.href,done:`${u.href}&choice=done`};
   }catch(_){return null;}
 }
 function notificationEmail({kind,context,links,config,ageDays,municipalNotify=false,recipientName}) {
   const municipal=kind==='municipal';
-  const city=kind!=='closure'&&municipalNotify===true?municipalLinks(links.municipal,config):null;
+  const city=kind!=='closure'&&municipalNotify===true?municipalLinks(links.municipal,links.incident,config):null;
   if(municipal&&!city)throw new Error('Municipal notification missing safe action');
   const recipient=clean(recipientName,80)||'organismo responsable';
   const cityTitle='¿Has enviado el aviso?';

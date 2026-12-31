@@ -10,7 +10,7 @@
           <template v-else-if="preview">
             <NotificationIncidentPreview :photo="preview.photo" :street="preview.street" :type="preview.type" />
             <p v-if="preview.recipientName" class="text-body-2 text-medium-emphasis mb-2">Destinatario: {{ preview.recipientName }}</p>
-            <p>Confirma solo si ya has enviado el aviso. Si vas a enviarlo ahora, vuelve aquí después.</p>
+            <p>Confirma solo si ya has enviado el aviso.</p>
           </template>
           <p v-if="!resultado && errorTemporal" role="alert" class="mt-3 text-error">{{ errorTemporal }}</p>
         </v-card-text>
@@ -20,7 +20,7 @@
               <v-btn v-if="choice === 'done'" block size="large" :variant="index === 0 ? 'flat' : 'outlined'" color="primary"
                 :class="index === 1 ? 'ma-0 mt-2' : ''" :loading="enviando" :disabled="enviando" @click="confirmar">Ya he avisado</v-btn>
               <v-btn v-else block size="large" :variant="index === 0 ? 'flat' : 'outlined'" color="primary"
-                :class="index === 1 ? 'ma-0 mt-2' : ''" :disabled="enviando" :href="enlaceAvisar" target="_blank" rel="noopener noreferrer" :aria-label="whatsAppEnabled ? 'Avisar ahora (abre otra pestaña)' : 'Ver aviso (abre otra pestaña)'">{{ whatsAppEnabled ? 'Avisar ahora' : 'Ver aviso' }}</v-btn>
+                :class="index === 1 ? 'ma-0 mt-2' : ''" :disabled="enviando" :href="enlaceAvisar" rel="noreferrer">{{ whatsAppEnabled ? 'Avisar ahora' : 'Ver aviso' }}</v-btn>
             </template>
           </template>
           <v-btn v-else-if="!resultado && !cargando" block size="large" variant="flat" color="primary" @click="cargarPreview">Reintentar</v-btn>
@@ -43,12 +43,12 @@ const config = getRuntimeConfig()
 const appName = config.APP_NAME
 const whatsAppEnabled = config.WHATSAPP_SHARE_ENABLED === true || config.WHATSAPP_SHARE_ENABLED === 'true'
 const valido = ['done','now'].includes(props.choice) && validEmailActionToken(props.token)
-const choices = computed(() => props.choice === 'now' ? ['now','done'] : ['done','now'])
+const choices = ['done','now']
 const cargando = ref(false), enviando = ref(false), preview = ref(null)
 const resultado = ref(valido ? '' : 'Este enlace no es válido. Abre de nuevo el enlace del correo.')
 const errorTemporal = ref(''), incidenciaId = ref(null), resultadoTexto = ref(null)
 const titulo = computed(() => resultado.value ? (incidenciaId.value ? 'Confirmación registrada' : 'Enlace no disponible')
-  : '¿Ya has avisado?')
+  : props.choice === 'now' ? 'Abriendo aviso…' : '¿Ya has avisado?')
 const enlaceAvisar = computed(() => preview.value ? `/i/${preview.value.incidenciaId}${whatsAppEnabled ? '?avisarAyuntamiento=1' : ''}` : undefined)
 
 async function mostrarResultado(texto, id = null) {
@@ -63,6 +63,12 @@ async function cargarPreview() {
     if ([400,410].includes(status)) return await mostrarResultado('Este enlace no es válido o ha caducado.')
     if (status !== 200 || !validPreview(data) || typeof data.acknowledged !== 'boolean' || !validPreviewText(data.recipientName)) throw Error('preview')
     if (data.acknowledged) return await mostrarResultado('Gracias. Hemos registrado que ya has avisado.',data.incidenciaId)
+    if (props.choice === 'now') {
+      // Legacy signed links first validate scope and expiry; only navigate to
+      // the public detail UI. Opening the existing dialog is not a report.
+      window.location.replace(`/i/${data.incidenciaId}${whatsAppEnabled ? '?avisarAyuntamiento=1' : ''}`)
+      return
+    }
     preview.value={...data,photo:safePreviewPhoto(data.photo)}
   } catch { errorTemporal.value='No se ha podido cargar el aviso. Vuelve a intentarlo.' }
   finally { cargando.value=false }

@@ -39,9 +39,19 @@ test('municipal-only reminder and low-emphasis existing-email CTA use scoped sam
  const scoped={...links,municipal:'https://example.invalid/avisar#token='+ 'a'.repeat(32)+'.'+'b'.repeat(64)};
  const args={context:context(),links:scoped,config,municipalNotify:true,recipientName:'Ayuntamiento de ejemplo'};
  const m=notificationEmail({kind:'municipal',...args});
- expect(m.subject).toBe('María, ¿has enviado tu aviso en Calle de Santiago?');expect(m.text).toContain('Si aún no lo has comunicado');expect(m.text).toContain('Ayuntamiento de ejemplo');expect(m.text).toContain('&choice=now');expect(m.text).toContain('&choice=done');expect(m.text).not.toContain('Sí, ya se solucionó');expect(m.html).not.toContain('/comprobar');expect(m.html).toContain('Ya he avisado');expect(m.html).toContain('Cancela las notificaciones aquí.');expect(m.text).not.toMatch(/123|99999|private@example/);
- const regular=notificationEmail({kind:'event',...args});expect(regular.html).toContain('Sí, ya se solucionó');expect(regular.html).toContain('Avisar ahora');expect(regular.text).toContain('¿Has enviado el aviso?');
+ expect(m.subject).toBe('María, ¿has enviado tu aviso en Calle de Santiago?');expect(m.text).toContain('Si aún no lo has comunicado');expect(m.text).toContain('Ayuntamiento de ejemplo');expect(m.text).toContain('Avisar ahora: https://example.invalid/i/1?avisarAyuntamiento=1');expect(m.text).not.toContain('&choice=now');expect(m.html).toContain('href="https://example.invalid/i/1?avisarAyuntamiento=1"');expect(m.text).toContain('&choice=done');expect(m.text).not.toContain('Sí, ya se solucionó');expect(m.html).not.toContain('/comprobar');expect(m.html).toContain('Ya he avisado');expect(m.html).toContain('Cancela las notificaciones aquí.');expect(m.text).not.toMatch(/123|99999|private@example/);
+ const regular=notificationEmail({kind:'event',...args});expect(regular.html).toContain('Sí, ya se solucionó');expect(regular.html).toContain('Avisar ahora');expect(regular.text).toContain('¿Has enviado el aviso?');expect(regular.text).toContain('Avisar ahora: https://example.invalid/i/1?avisarAyuntamiento=1');expect(regular.text).toContain('&choice=done');
  for(const a of [{...args,municipalNotify:false},{...args,links:{...scoped,municipal:'https://evil.invalid/avisar#token='+ 'a'.repeat(32)+'.'+'b'.repeat(64)}}]){const mail=notificationEmail({kind:'reminder',...a});expect(mail.text).not.toContain('Avisar ahora');expect(mail.html).not.toContain('evil.invalid');}
  expect(notificationEmail({kind:'closure',...args}).text).not.toContain('Avisar ahora');expect(()=>notificationEmail({kind:'municipal',...args,municipalNotify:false})).toThrow('Municipal notification missing safe action');
  const escaped=notificationEmail({kind:'municipal',...args,recipientName:'<script>fake</script>'});expect(escaped.html).not.toContain('<script>');
+});
+
+
+test('direct municipal dialog never sends token or arbitrary route to the public CTA',()=>{
+ const scoped='https://example.invalid/avisar#token='+ 'a'.repeat(32)+'.'+'b'.repeat(64);
+ const args={kind:'municipal',context:context(),config,municipalNotify:true,recipientName:'Ayuntamiento'};
+ const mail=notificationEmail({...args,links:{...links,municipal:scoped}});
+ const publicUrl=mail.text.match(/Avisar ahora: ([^\s]+)/)[1],ackUrl=mail.text.match(/Ya he avisado: ([^\s]+)/)[1];
+ expect(new URL(publicUrl).href).toBe('https://example.invalid/i/1?avisarAyuntamiento=1');expect(new URL(publicUrl).hash).toBe('');expect(publicUrl).not.toContain('token');expect(ackUrl).toContain('#token=');
+ for(const incident of ['https://evil.invalid/i/1','https://example.invalid/i/1?x=1','https://example.invalid/i/1#token=foo','https://example.invalid/admin','https://example.invalid/i/0','https://example.invalid/i/1/other'])expect(()=>notificationEmail({...args,links:{...links,municipal:scoped,incident}})).toThrow('Municipal notification missing safe action');
 });
