@@ -1027,7 +1027,9 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
         dateFrom: String(req.query.dateFrom || '').trim(),
         dateTo: String(req.query.dateTo || '').trim()
       };
-      const activity = await getActivityEntries(filters);
+      // Role and cache policy are controlled here, never by query parameters.
+      res.set('Cache-Control', 'no-store');
+      const activity = await getActivityEntries(filters, { actorRole: req.currentAdmin.role });
       res.send(renderAuditPage({
         currentAdmin: req.currentAdmin,
         notice: req.query.message ? { type: 'success', message: String(req.query.message) } : null,

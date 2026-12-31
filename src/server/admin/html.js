@@ -2505,6 +2505,10 @@ function renderLayout({ title, body, currentAdmin, notice, csrfToken, pageClass 
           white-space: nowrap;
         }
         .activity-tabs a.active { color: #fff; background: var(--accent); box-shadow: 0 1px 2px rgba(0,0,0,.14); }
+        @media (max-width: 600px) {
+          .activity-tabs { width: 100%; }
+          .activity-tabs a { flex: 1; min-width: 0; gap: 5px; padding: 0 6px; }
+        }
         .activity-filters {
           display: grid;
           grid-template-columns: minmax(180px, 1.5fr) minmax(140px, .8fr) minmax(140px, .8fr) minmax(140px, .8fr) auto;
@@ -7035,8 +7039,29 @@ function renderCategoriasPage({ currentAdmin, notice, categorias, csrfToken }) {
 }
 
 function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filters = {}, csrfToken }) {
+  const emailAcceptedTypes = new Set([
+    'correo_aceptado_municipal', 'correo_aceptado_reminder', 'correo_aceptado_event',
+    'correo_aceptado_closure', 'correo_aceptado_manual'
+  ]);
+  const isEmailActivity = type => type === 'correo_asociado' || emailAcceptedTypes.has(type);
+  const isAcceptedEmail = entry => emailAcceptedTypes.has(entry.event_type) && entry.notification_status === 'accepted';
+  // The retired association event is superseded by the retained-contact projection.
+  entries = entries.filter(entry => entry.event_type !== 'correo_asociado_por_solicitud');
+  eventTypes = eventTypes.filter(type => type !== 'correo_asociado_por_solicitud');
+  // Defence in depth: private notification activity is only for administrators.
+  if (currentAdmin?.role !== 'administrator') {
+    entries = entries.filter(entry => !isEmailActivity(entry.event_type) && entry.event_type !== 'view_notification_email');
+    eventTypes = eventTypes.filter(type => !isEmailActivity(type) && type !== 'view_notification_email');
+  }
   const labels = {
     incidencia_creada: 'Se creó una incidencia',
+    correo_asociado: 'Correo asociado',
+    correo_aceptado_municipal: 'Recordatorio para avisar al organismo',
+    correo_aceptado_reminder: 'Recordatorio por incidencia pendiente',
+    correo_aceptado_event: 'Aviso de posible resolución',
+    correo_aceptado_closure: 'Aviso de incidencia resuelta',
+    correo_aceptado_manual: 'Recordatorio adicional manual',
+    view_notification_email: 'Consultó el correo asociado',
     voto_solucion_recibido: 'Una persona indicó que está solucionada',
     incidencia_resuelta_por_autor: 'La persona creadora la marcó como solucionada',
     incidencia_resuelta_por_votos: 'El sistema la marcó como solucionada por los votos',
@@ -7073,6 +7098,7 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
     admin_login_failed: 'Intentó iniciar sesión sin éxito'
   };
   const icons = {
+    correo: 'mdi-email-outline',
     incidencias: 'mdi-plus-circle-outline',
     resolucion: 'mdi-check-circle-outline',
     ayuntamiento: 'mdi-send-outline',
@@ -7135,7 +7161,12 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
       const shortDescription = entry.incidencia_descripcion
         ? ` · ${String(entry.incidencia_descripcion).slice(0, 88)}${String(entry.incidencia_descripcion).length > 88 ? '…' : ''}`
         : '';
-      return `<a href="/admin/incidencias/${entry.incidencia_id}">Incidencia #${entry.incidencia_id}</a>${escapeHtml(shortDescription)}`;
+      const incident = `<a href="/admin/incidencias/${entry.incidencia_id}">Incidencia #${entry.incidencia_id}</a>${escapeHtml(shortDescription)}`;
+      if (isEmailActivity(entry.event_type)) {
+        const author = String(entry.incidencia_nombre || '').trim().slice(0, 80);
+        if (author && !author.includes('@')) return `${incident}<br><span class="small">Autor actual: ${escapeHtml(author)}</span>`;
+      }
+      return incident;
     }
     return entry.admin_username ? `Por ${escapeHtml(entry.admin_username)}` : 'Cambio de administración';
   };
@@ -7149,7 +7180,7 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
           ${isAdmins ? changeDetails(entry) : ''}
         </div>
         <div class="activity-item-meta">
-          <span class="activity-origin ${escapeAttr(entry.event_type === 'admin_login_failed' ? 'warning' : entry.actor_type)}">${escapeHtml(entry.event_type === 'admin_login_failed' ? 'Intento fallido' : entry.actor_type === 'admin' ? `${entry.actor_role === 'moderator' ? 'Moderador' : 'Administrador'} · ${entry.admin_username || 'cuenta eliminada'}` : entry.actor_type === 'citizen' ? 'Vecindario' : 'Sistema')}</span>
+          <span class="activity-origin ${escapeAttr(entry.event_type === 'admin_login_failed' ? 'warning' : entry.actor_type)}">${escapeHtml(entry.event_type === 'admin_login_failed' ? 'Intento fallido' : entry.actor_type === 'admin' ? `${entry.actor_role === 'moderator' ? 'Moderador' : 'Administrador'} · ${entry.admin_username || 'cuenta eliminada'}` : entry.actor_type === 'citizen' ? 'Vecindario' : isAcceptedEmail(entry) ? 'Sistema · Aceptado' : 'Sistema')}</span>
           <time datetime="${escapeAttr(entry.created_at)}">${formatDateTime(entry.created_at)}</time>
         </div>
       </article>
@@ -7186,17 +7217,18 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
           </div>
         </div>
         <nav class="activity-tabs" aria-label="Tipo de actividad">
-          <a class="${!isAdmins ? 'active' : ''}" href="/admin/auditoria?${escapeAttr(queryForTab('system'))}"${!isAdmins ? ' aria-current="page"' : ''}><i class="mdi mdi-pulse" aria-hidden="true"></i>Actividad del sistema</a>
-          ${canViewAdminActivity ? `<a class="${isAdmins ? 'active' : ''}" href="/admin/auditoria?${escapeAttr(queryForTab('admins'))}"${isAdmins ? ' aria-current="page"' : ''}><i class="mdi mdi-shield-account-outline" aria-hidden="true"></i>Actividad de administradores</a>` : ''}
+          <a class="${!isAdmins ? 'active' : ''}" href="/admin/auditoria?${escapeAttr(queryForTab('system'))}" aria-label="Actividad del sistema"${!isAdmins ? ' aria-current="page"' : ''}><i class="mdi mdi-pulse" aria-hidden="true"></i>Sistema</a>
+          ${canViewAdminActivity ? `<a class="${isAdmins ? 'active' : ''}" href="/admin/auditoria?${escapeAttr(queryForTab('admins'))}" aria-label="Actividad de administradores"${isAdmins ? ' aria-current="page"' : ''}><i class="mdi mdi-shield-account-outline" aria-hidden="true"></i>Administradores</a>` : ''}
         </nav>
         <form class="activity-filters" method="get" action="/admin/auditoria">
           <input type="hidden" name="tab" value="${isAdmins ? 'admins' : 'system'}">
           <label><span>Tipo de actividad</span><select name="eventType"><option value="">Todos los tipos</option>${eventOptions}</select></label>
-          <label><span>Incidencia</span><input type="number" min="1" name="incidenciaId" value="${escapeAttr(filters.incidenciaId || '')}" placeholder="ID de incidencia"></label>
+          <label><span>Incidencia</span><input type="number" min="1" name="incidenciaId" value="${escapeAttr(filters.incidenciaId || '')}" placeholder="ID"></label>
           <label><span>Desde</span><input type="date" name="dateFrom" value="${escapeAttr(filters.dateFrom || '')}"></label>
           <label><span>Hasta</span><input type="date" name="dateTo" value="${escapeAttr(filters.dateTo || '')}"></label>
           <div class="activity-filter-actions"><button type="submit" class="button primary"><i class="mdi mdi-filter-outline" aria-hidden="true"></i>Aplicar filtros</button><a href="/admin/auditoria?tab=${isAdmins ? 'admins' : 'system'}" class="activity-clear-action">Limpiar</a></div>
         </form>
+        ${!isAdmins && entries.some(isAcceptedEmail) ? '<p class="small">Aceptado por el servicio no confirma entrega. Se muestra el autor actual del aviso.</p>' : ''}
         <div class="activity-feed" aria-live="polite">
           ${entriesMarkup}
         </div>

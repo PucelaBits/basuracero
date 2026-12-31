@@ -1813,9 +1813,25 @@ async function getAdminAuditEntries(limit = 50) {
   );
 }
 
-async function getActivityEntries(filters = {}) {
+// Private activity derives from the existing contact/transport ledger. It is not
+// a second audit trail: deleting a contact removes these projections as well.
+const PRIVATE_EMAIL_EVENT_TYPES = [
+  'correo_asociado_por_solicitud', 'correo_asociado',
+  'correo_aceptado_event', 'correo_aceptado_reminder', 'correo_aceptado_closure',
+  'correo_aceptado_manual', 'correo_aceptado_municipal'
+];
+const NON_EMAIL_ACTIVITY = `l.event_type NOT IN (${PRIVATE_EMAIL_EVENT_TYPES.map(type => `'${type}'`).join(',')})`;
+
+async function getActivityEntries(filters = {}, { actorRole } = {}) {
   const tab = filters.tab === 'admins' ? 'admins' : 'system';
-  const clauses = [tab === 'admins' ? "l.actor_type = 'admin'" : "l.actor_type != 'admin'"];
+  const actorClause = tab === 'admins' ? "l.actor_type = 'admin'" : "l.actor_type != 'admin'";
+  // Legacy installations/test fixtures may initialize the core database before
+  // migrations. In that case the private projection is unavailable, not fatal.
+  const includeEmail = tab === 'system' && actorRole === 'administrator' && Boolean(await get(
+    `SELECT COUNT(*) AS available FROM sqlite_master WHERE type='table'
+      AND name IN ('notification_subscriptions','notification_delivery_history') HAVING COUNT(*)=2`
+  ));
+  const clauses = [actorClause];
   const params = [];
   const eventType = String(filters.eventType || '').trim();
   const incidenciaId = Number.parseInt(filters.incidenciaId, 10);
@@ -1844,19 +1860,52 @@ async function getActivityEntries(filters = {}) {
         )`
     : `SELECT id, event_type, event_group, actor_type, actor_role, admin_user_id, incidencia_id, metadata_json, NULL AS before_json, NULL AS after_json, created_at
          FROM activity_log`;
-  const entries = await all(
+  const regularEntries =
     `SELECT l.id, l.event_type, l.event_group, l.actor_type, l.actor_role, l.incidencia_id, l.metadata_json, l.before_json, l.after_json, l.created_at,
-            u.username AS admin_username, i.descripcion AS incidencia_descripcion
+            u.username AS admin_username, i.descripcion AS incidencia_descripcion, NULL AS incidencia_nombre,
+            NULL AS notification_origin, NULL AS notification_status
        FROM (${source}) l
        LEFT JOIN admin_users u ON u.id = l.admin_user_id
        LEFT JOIN incidencias i ON i.id = l.incidencia_id
-      WHERE ${clauses.join(' AND ')}
+      WHERE ${clauses.join(' AND ')} AND ${NON_EMAIL_ACTIVITY}
       ORDER BY datetime(l.created_at) DESC, l.id DESC
-      LIMIT 100`,
-    params
-  );
+      LIMIT 100`;
+  const emailSource = `SELECT 'correo:' || i.id || ':associated' AS id,
+      'correo_asociado' AS event_type, 'correo' AS event_group,
+      'system' AS actor_type, NULL AS actor_role, i.id AS incidencia_id,
+      NULL AS metadata_json, NULL AS before_json, NULL AS after_json,
+      datetime(s.consented_at, 'unixepoch','localtime') AS created_at,
+      NULL AS admin_username, i.descripcion AS incidencia_descripcion,
+      i.nombre AS incidencia_nombre, NULL AS notification_origin,
+      'associated' AS notification_status
+    FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id
+    WHERE s.email_ciphertext IS NOT NULL AND s.state IN ('active','retained')
+      AND s.consented_at > 0
+    UNION ALL
+    SELECT 'correo:' || i.id || ':' || h.kind,
+      'correo_aceptado_' || h.kind, 'correo', 'system', NULL, i.id,
+      NULL, NULL, NULL, datetime(h.sent_at,'unixepoch','localtime'),
+      NULL, i.descripcion, i.nombre, h.origin, 'accepted'
+    FROM notification_delivery_history h
+    JOIN notification_subscriptions s ON s.id=h.subscription_id
+    JOIN incidencias i ON i.id=s.incidencia_id
+    WHERE s.email_ciphertext IS NOT NULL AND s.state IN ('active','retained')
+      AND h.state='sent' AND h.sent_at > 0
+      AND h.kind IN ('event','reminder','closure','manual','municipal')`;
+  // SQLite produces at most 100 candidates per source. Only current retained
+  // associations and accepted transport receipts qualify; no raw contact data.
+  const entries = await all(includeEmail
+    ? `WITH regular AS (${regularEntries}),
+       email AS (SELECT l.* FROM (${emailSource}) l
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY datetime(l.created_at) DESC,l.id DESC LIMIT 100)
+       SELECT * FROM (SELECT * FROM regular UNION ALL SELECT * FROM email)
+       ORDER BY datetime(created_at) DESC,id DESC LIMIT 100`
+    : regularEntries, includeEmail ? [...params, ...params] : params);
   const eventTypes = await all(
-    `SELECT DISTINCT event_type FROM (${source}) l WHERE ${tab === 'admins' ? "l.actor_type = 'admin'" : "l.actor_type != 'admin'"} ORDER BY event_type ASC`
+    `SELECT DISTINCT event_type FROM (${source}) l WHERE ${actorClause} AND ${NON_EMAIL_ACTIVITY}
+      ${includeEmail ? `UNION SELECT DISTINCT event_type FROM (${emailSource})` : ''}
+      ORDER BY event_type ASC`
   );
   return { entries, eventTypes: eventTypes.map((row) => row.event_type) };
 }
