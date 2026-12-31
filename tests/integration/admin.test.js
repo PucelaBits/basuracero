@@ -1078,7 +1078,8 @@ describe('Panel admin', () => {
 
     const detail = await agent.get(`/admin/incidencias/${incidencia.lastID}`);
     expect(detail.status).toBe(200);
-    expect(detail.text).toContain('Reportes de solucion');
+    expect(detail.text).toContain('Votos de solución');
+    expect(detail.text).toContain(`/admin/incidencias/${incidencia.lastID}/reportes-solucion/${solucion.lastID}/delete`);
     expect(detail.text).toContain('Reportes inadecuados');
     expect(detail.text).toContain('Pepe');
 

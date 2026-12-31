@@ -183,7 +183,7 @@ function renderPostFormsWithCsrf(html, csrfToken) {
   return result;
 }
 
-function renderLayout({ title, body, currentAdmin, notice, csrfToken }) {
+function renderLayout({ title, body, currentAdmin, notice, csrfToken, pageClass = '' }) {
   const safeBody = renderPostFormsWithCsrf(body, csrfToken);
   const faviconPath = getCachedAppSettings().APP_FAVICON_PATH || '/img/default/favicon.png';
   const pendingUpdate = currentAdmin?.updateStatus?.updateAvailable
@@ -3918,9 +3918,100 @@ function renderLayout({ title, body, currentAdmin, notice, csrfToken }) {
           }
           .moderation-card .table-card-check { flex: 0 0 20px; margin-top: 2px; }
         }
+        /* Incident detail workspace only. The rest of the admin keeps its existing layout. */
+        .incidence-detail-page { --detail-link: #51348a; }
+        .incidence-detail-page .incidence-nav-trigger { display: none; }
+        .incidence-detail-page .detail-header { margin: 0 0 24px; padding: 0 0 18px; gap: 10px; }
+        .incidence-detail-page .detail-header-top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+        .incidence-detail-page .detail-public-link { margin-left: auto; width: auto; min-height: 44px; padding: 0 4px; background: transparent; border: 0; color: var(--detail-link); font-size: 13px; }
+        .incidence-detail-page .incidence-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+        .incidence-detail-page .detail-title { margin: 0; font-size: clamp(24px, 3vw, 36px); line-height: 1.15; overflow-wrap: anywhere; }
+        .incidence-detail-page .detail-state-badge { border-radius: 999px; padding: 5px 10px; font-size: 13px; font-weight: 700; background: #eae5f5; color: #482d7d; white-space: nowrap; }
+        .incidence-detail-page .detail-state-badge[data-state="solucionada"] { color: #276749; background: #e4f1e7; }
+        .incidence-detail-page .detail-state-badge[data-state="spam"] { color: #942a24; background: #f7e8e5; }
+        .incidence-detail-page .detail-meta-row { flex-wrap: wrap; gap: 9px 16px; }
+        .incidence-detail-page .detail-stat { line-height: 1.4; white-space: normal; }
+        .incidence-detail-page .detail-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 26px; align-items: start; margin-bottom: 24px !important; }
+        .incidence-detail-page .detail-grid > .photo-stack { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 0; border: 0; min-width: 0; }
+        .incidence-detail-page .photo-stack .detail-section-heading { grid-column: 1; grid-row: 1; min-height: 44px; }
+        .incidence-detail-page .photo-stack .photo-upload-form { grid-column: 2; grid-row: 1; align-self: center; }
+        .incidence-detail-page .photo-stack .photo-gallery,
+        .incidence-detail-page .photo-stack > .empty-state { grid-column: 1 / -1; grid-row: 2; }
+        .incidence-detail-page .photo-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 9px; }
+        .incidence-detail-page .photo-gallery-item:first-child { grid-column: 1 / -1; }
+        .incidence-detail-page .photo-gallery-item:first-child .photo-thumb-button { width: 100%; }
+        .incidence-detail-page .photo-gallery-item:first-child img { height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #e9ebea; }
+        .incidence-detail-page .photo-gallery-item:not(:first-child) img { height: 96px; object-fit: cover; }
+        .incidence-detail-page .photo-upload-form .photo-file-trigger { background: transparent; border: 0; color: var(--detail-link); font-size: 14px; padding: 0 4px; min-height: 44px; }
+        .incidence-detail-page .photo-thumb-button { padding: 0; background: transparent; min-height: 0; border: 0; }
+        .incidence-detail-page .detail-grid > .incidence-management { min-width: 0; padding-left: 24px; border-left: 1px solid var(--line); }
+        .incidence-detail-page .incidence-management h2 { margin: 0 0 9px; font-size: 19px; }
+        .incidence-detail-page .incidence-management .management-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 14px; }
+        .incidence-detail-page .contact-overview { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 16px; }
+        .incidence-detail-page .contact-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; min-height: 38px; padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+        .incidence-detail-page .contact-row:last-child { border-bottom: 0; }
+        .incidence-detail-page .contact-row-label { font-size: 13px; color: var(--muted); min-width: 62px; }
+        .incidence-detail-page .contact-row-value { flex: 1 1 80px; min-width: 0; font-size: 14px; }
+        .incidence-detail-page .detail-text-action { background: transparent; border: 0; color: var(--detail-link); text-decoration: underline; font-size: 14px; padding: 0 4px; min-height: 44px; width: auto; flex: 0 0 auto; margin-left: auto; white-space: normal; text-align: left; }
+        .incidence-detail-page .incidence-editor { border-top: 1px solid var(--line); margin: 4px 0 0; }
+        .incidence-detail-page .incidence-editor > summary { cursor: pointer; color: var(--detail-link); font-weight: 700; min-height: 44px; padding: 12px 0; }
+        .incidence-detail-page .incidence-editor[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+        .incidence-detail-page .incidence-editor .detail-edit-fields > label { grid-template-columns: 1fr; gap: 6px; min-height: 0; padding: 9px 0; }
+        .incidence-detail-page .incidence-editor .detail-edit-fields > label > input,
+        .incidence-detail-page .incidence-editor .detail-edit-fields > label > select,
+        .incidence-detail-page .incidence-editor .detail-edit-fields > label > textarea,
+        .incidence-detail-page .incidence-editor .detail-edit-fields > label > .tipo-select { grid-column: 1; }
+        .incidence-detail-page .incidence-activity { border-top: 1px solid var(--line); padding-top: 16px; }
+        .incidence-detail-page .incidence-activity h2 { margin: 0 0 8px; font-size: 19px; }
+        .incidence-detail-page .incidence-secondary { border-top: 1px solid var(--line); padding: 8px 0; min-width: 0; }
+        .incidence-detail-page .incidence-secondary > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; min-height: 44px; font-size: 15px; font-weight: 600; }
+        .incidence-detail-page .incidence-secondary > summary::before { content: '›'; color: var(--muted); font-size: 21px; }
+        .incidence-detail-page .incidence-secondary[open] > summary::before { transform: rotate(90deg); }
+        .incidence-detail-page .incidence-secondary > summary > span:first-child { flex: 1; }
+        .incidence-detail-page .incidence-secondary[open] > summary { margin-bottom: 10px; }
+        .incidence-detail-page .incidence-danger-zone { margin-top: 18px; }
+        .incidence-detail-page .notification-dialog { width: min(94vw, 480px); max-width: 100%; max-height: min(88vh, 760px); max-height: min(88dvh, 760px); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 16px; padding: 20px; color: var(--ink); background: #fff; box-shadow: 0 22px 60px rgba(0,0,0,.18); }
+        .incidence-detail-page .notification-dialog::backdrop { background: rgba(28,29,31,.38); }
+        .incidence-detail-page .notification-dialog .modal-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+        .incidence-detail-page .notification-dialog .modal-header h2 { margin: 0; font-size: 21px; }
+        .incidence-detail-page .notification-dialog .modal-close { width: auto; flex: 0 0 auto; min-width: 44px; min-height: 44px; padding: 0 10px; }
+        .incidence-detail-page .notification-dialog .notification-contact-actions { display: grid; gap: 8px; margin: 14px 0; }
+        .incidence-detail-page .notification-dialog .notification-contact-actions button { min-height: 44px; width: 100%; white-space: normal; }
+        .incidence-detail-page .notification-dialog .notification-primary { background: var(--detail-link); color: #fff; }
+        .incidence-detail-page .notification-dialog .notification-contact-details { border-top: 1px solid var(--line); padding-top: 8px; }
+        .incidence-detail-page .notification-dialog .notification-contact-details > summary { cursor: pointer; min-height: 44px; padding: 10px 0; }
+        .incidence-detail-page .notification-dialog [data-view-email-result] { overflow-wrap: anywhere; margin: 0; }
+        .incidence-detail-page:has(.notification-dialog[open]) { overflow: hidden; }
+        @media (max-width: 1100px) {
+          .incidence-detail-page .detail-grid { grid-template-columns: 1fr; gap: 18px; }
+          .incidence-detail-page .detail-grid > .incidence-management { padding: 16px 0 0; border-left: 0; border-top: 1px solid var(--line); }
+        }
+        @media (max-width: 1180px) {
+          .incidence-detail-page .topbar { flex-direction: row; align-items: center; min-height: 56px; padding: 10px 0; gap: 6px; }
+          .incidence-detail-page .topbar .meta { display: none; }
+          .incidence-detail-page .topbar .brand { white-space: nowrap; font-size: 16px; }
+          .incidence-detail-page .topbar-actions { width: auto; margin: 0; align-items: center; gap: 6px; }
+          .incidence-detail-page .topbar-actions > form { display: none; }
+          .incidence-detail-page .incidence-nav-trigger { display: inline-flex; min-width: 44px; min-height: 44px; padding: 0; font-size: 21px; }
+          .incidence-detail-page .dashboard-sidebar .dashboard-mobile-nav { display: none; }
+          .incidence-detail-page .dashboard-shell { gap: 0; }
+          .incidence-detail-page .dashboard-sidebar { height: 0; }
+          .incidence-detail-page .panel { padding-top: 12px; }
+          .incidence-detail-page .topbar-update-link { font-size: 11px; }
+          .incidence-detail-page .topbar-update-link span { display: none; }
+        }
+        @media (max-width: 520px) {
+          .incidence-detail-page .detail-header { margin-bottom: 16px; padding-bottom: 14px; gap: 8px; }
+          .incidence-detail-page .detail-header-top { gap: 7px; }
+          .incidence-detail-page .detail-public-link { font-size: 12px; }
+          .incidence-detail-page .detail-grid > .photo-stack { gap: 8px; }
+          .incidence-detail-page .photo-gallery-item:first-child img { aspect-ratio: 4 / 3; }
+          .incidence-detail-page .notification-dialog { margin: auto auto 0; width: 100%; border-radius: 16px 16px 0 0; padding: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); max-height: 88vh; max-height: 88dvh; }
+          .incidence-detail-page .notification-dialog .modal-header h2 { font-size: 19px; }
+        }
       </style>
     </head>
-    <body>
+    <body${pageClass ? ` class="${escapeAttr(pageClass)}"` : ''}>
       ${notice && notice.type !== 'error' ? `
         <div class="toast-region" aria-live="polite" aria-atomic="true">
           <div class="notice toast" id="success-toast" role="status">
@@ -3942,6 +4033,7 @@ function renderLayout({ title, body, currentAdmin, notice, csrfToken }) {
             <div class="topbar-actions">
               ${pendingUpdate ? `<a class="topbar-update-link" href="/admin/updates" aria-label="Actualización ${escapeAttr(pendingUpdate.version || '')} disponible. Ver actualizaciones"><i class="mdi mdi-update" aria-hidden="true"></i><span>¡Actualización disponible!</span></a>` : ''}
               <form method="post" action="/admin/logout"><input type="hidden" name="_csrf" value="${escapeAttr(csrfToken || '')}"><button class="button-ghost" type="submit">Cerrar sesion</button></form>
+              ${pageClass === 'incidence-detail-page' ? '<button class="button-ghost incidence-nav-trigger" type="button" data-admin-nav-open aria-expanded="false" aria-controls="admin-nav-drawer" aria-label="Abrir menú"><i class="mdi mdi-menu" aria-hidden="true"></i></button>' : ''}
             </div>
           ` : ''}
         </div>
@@ -4194,22 +4286,27 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
   if (!summary.hasEmail && !history.length && !summary.closedByEmail && summary.lastPendingObservedAt == null && summary.municipalConfirmedAt == null) return '';
   const base = `/admin/incidencias/${incidenceId}/notificaciones`;
   const actionForm = (action, label, confirmation, input = '') => `<form method="post" action="${base}/${action}" class="stack"><input type="hidden" name="confirm" value="1">${input}<button type="submit" class="button-ghost detail-mini-button" onclick="return window.confirm('${escapeAttr(confirmation)}')">${label}</button></form>`;
-  return `<section class="notification-contact" aria-labelledby="notification-contact-heading">
-    <div class="notification-contact-header">
-      <h2 id="notification-contact-heading">Correo</h2>
-      <span class="notification-contact-status">${escapeHtml(notificationStatusLabel(summary, incidentState))}</span>
+  return `<dialog class="notification-dialog" id="notification-dialog" aria-modal="true" aria-labelledby="notification-contact-heading">
+    <div class="modal-header">
+      <h2 id="notification-contact-heading">Avisos por correo</h2>
+      <button type="button" class="button-ghost modal-close" data-close-notification-dialog autofocus>Cerrar</button>
     </div>
-    ${summary.hasEmail ? `<div class="notification-contact-actions">
+    <p class="small"><strong>Estado:</strong> ${escapeHtml(notificationStatusLabel(summary, incidentState))}</p>
+    ${summary.hasEmail ? `<div class="contact-row">
+      <span class="contact-row-label">Correo</span>
       <form method="post" action="${base}/ver-correo" data-notification-view-email>
-        <button type="button" class="button-ghost detail-mini-button" aria-expanded="false" aria-controls="notification-view-email-result" data-view-email-button>Ver correo</button>
+        <button type="button" class="detail-text-action" aria-expanded="false" aria-controls="notification-view-email-result" data-view-email-button>Ver correo</button>
       </form>
-      ${summary.active ? actionForm('cancelar','Dar de baja','¿Cancelar los avisos sin eliminar el correo?') : ''}
-      ${incidentState === 'activa' && summary.active && summary.manualEligible ? `<form method="post" action="${base}/manual"><button type="submit" class="button-ghost detail-mini-button">Recordatorio adicional</button></form>` : ''}
     </div>
-    <p id="notification-view-email-result" class="small" role="status" aria-live="polite" style="margin:0;min-width:0;overflow-wrap:anywhere;white-space:normal" data-view-email-result></p>` : ''}
+    <p id="notification-view-email-result" class="small" role="status" aria-live="polite" data-view-email-result></p>
+    <p class="small"><strong>Último envío:</strong> ${summary.lastSentAt == null ? 'Sin envíos registrados' : notificationDate(summary.lastSentAt)}</p>` : ''}
+    ${summary.hasEmail ? `<div class="notification-contact-actions">
+      ${incidentState === 'activa' && summary.active && summary.manualEligible ? `<form method="post" action="${base}/manual"><button type="submit" class="notification-primary">Enviar recordatorio adicional</button></form>` : ''}
+      ${summary.active ? actionForm('cancelar','Dar de baja','¿Cancelar los avisos sin eliminar el correo?') : ''}
+    </div>` : ''}
     <details class="notification-contact-details">
       <summary>Historial y privacidad</summary>
-      ${summary.hasEmail ? `<p class="small">Alta: ${notificationDate(summary.createdAt)} · Último envío conocido: ${notificationDate(summary.lastSentAt)}</p>` : ''}
+      ${summary.hasEmail ? `<p class="small">Alta: ${notificationDate(summary.createdAt)}</p>` : ''}
       ${summary.hasEmail ? `<p class="small"><strong>${summary.emailVerified ? 'Correo verificado' : 'Correo no verificado'}</strong>${summary.emailVerified && summary.emailVerifiedAt != null ? ` · ${notificationDate(summary.emailVerifiedAt)}` : ''}</p>
       <p class="small">${summary.manualConsent ? 'Con permiso adicional' : 'Sin permiso adicional'}</p>` : ''}
       ${summary.closedByEmail ? '<p class="small"><strong>Cerrada desde enlace de correo</strong></p>' : ''}
@@ -4223,7 +4320,7 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
         <details><summary>Cotejar y eliminar correo</summary><p class="small">Introduce la dirección indicada por la persona. No se mostrará el correo almacenado.</p>${actionForm('cotejar-y-eliminar','Cotejar y eliminar','¿Eliminar el correo solo si coincide?','<label>Correo indicado<input name="email" type="email" maxlength="254" autocomplete="off" required></label>')}</details>
       </div>` : ''}
     </details>
-  </section>`;
+  </dialog>`;
 }
 function renderNotificationBatchPage({ currentAdmin, csrfToken, preview, batchId, result, dailyLimit = 10 }) {
   const counts = (preview || result)?.counts || {};
@@ -4287,7 +4384,10 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
       `).join('')}</div>`
     : '<div class="empty-state">No hay imágenes asociadas a esta incidencia.</div>';
 
+  const notificationDialog = currentAdmin.role === 'administrator' ? renderNotificationDetail(notificationSummary, incidencia.id, incidencia.estado) : '';
+  const stateLabel = ({activa:'Activa',solucionada:'Solucionada',spam:'Spam'})[incidencia.estado] || 'Sin estado';
   return renderLayout({
+    pageClass: 'incidence-detail-page',
     title: `Incidencia #${incidencia.id}`,
     currentAdmin,
     notice,
@@ -4296,14 +4396,14 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
       <link rel="stylesheet" href="/admin-assets/leaflet/leaflet.css">
       <section class="dashboard-shell">
         <aside class="dashboard-sidebar">
-          ${renderAdminNavigation('incidencias', currentAdmin)}
+          ${renderAdminNavigation('incidencias', currentAdmin, { detail: true, csrfToken })}
         </aside>
         <div class="dashboard-main">
       <div class="detail-header">
         <div class="detail-header-top">
           <a class="detail-back-link" href="/admin/incidencias">
             <i class="mdi mdi-arrow-left" aria-hidden="true"></i>
-            <span>Listado</span>
+            <span>Incidencias</span>
           </a>
           <span class="detail-id">#${incidencia.id}</span>
           <a class="button-link button-ghost detail-mini-button detail-public-link" href="/i/${incidencia.id}" target="_blank" rel="noopener noreferrer">
@@ -4311,7 +4411,10 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
             <span>Ver en la web</span>
           </a>
         </div>
-        <h2 class="detail-title">${escapeHtml(incidencia.descripcion || 'Sin descripcion')}</h2>
+        <div class="incidence-title-row">
+          <h1 class="detail-title">${escapeHtml(incidencia.descripcion || 'Sin descripción')}</h1>
+          <span class="detail-state-badge" data-state="${escapeAttr(incidencia.estado || '')}">${escapeHtml(stateLabel)}</span>
+        </div>
         <div class="detail-category-line">
           <i class="mdi ${escapeAttr(normalizeTipoIcon(incidencia.tipo_icono || DEFAULT_TIPO_ICON))}" aria-hidden="true"></i>
           <span>${escapeHtml(incidencia.tipo || 'Sin categoria')}</span>
@@ -4319,11 +4422,10 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
         <div class="detail-stats">
           <div class="detail-meta-row">
             <span class="detail-stat"><i class="mdi mdi-calendar" aria-hidden="true"></i>${formatDate(incidencia.fecha)}</span>
-            <span class="detail-stat"><i class="mdi mdi-map-marker" aria-hidden="true"></i>${escapeHtml(incidencia.barrio || 'Sin barrio')}</span>
-            <span class="detail-stat"><i class="mdi mdi-check-decagram-outline" aria-hidden="true"></i>${escapeHtml(incidencia.estado || 'Sin estado')}</span>
-            <span class="detail-stat"><i class="mdi mdi-check-circle-outline" aria-hidden="true"></i>${incidencia.reportes_solucion || 0}</span>
-            <span class="detail-stat"><i class="mdi mdi-alert-circle-outline" aria-hidden="true"></i>${incidencia.reportes_inadecuado || 0}</span>
-            <span class="detail-stat" title="${escapeAttr(externalReportLabel)}"><i class="mdi mdi-account-group-outline" aria-hidden="true"></i>${incidencia.avisos_ayuntamiento || 0}</span>
+            <span class="detail-stat"><i class="mdi mdi-map-marker" aria-hidden="true"></i>${escapeHtml(incidencia.direccion || incidencia.barrio || 'Sin dirección')}</span>
+            <span class="detail-stat"><i class="mdi mdi-check-circle-outline" aria-hidden="true"></i>${incidencia.reportes_solucion || 0} ${incidencia.reportes_solucion === 1 ? 'voto de solución' : 'votos de solución'}</span>
+            <span class="detail-stat"><i class="mdi mdi-alert-circle-outline" aria-hidden="true"></i>${incidencia.reportes_inadecuado || 0} ${incidencia.reportes_inadecuado === 1 ? 'reporte inadecuado' : 'reportes inadecuados'}</span>
+            <span class="detail-stat" title="${escapeAttr(externalReportLabel)}"><i class="mdi mdi-account-group-outline" aria-hidden="true"></i>${incidencia.avisos_ayuntamiento || 0} ${incidencia.avisos_ayuntamiento === 1 ? 'aviso al organismo' : 'avisos al organismo'}</span>
           </div>
         </div>
       </div>
@@ -4340,10 +4442,11 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               <input class="photo-file-input" type="file" name="imagen" accept="image/jpeg,image/png,image/webp" required data-photo-file-input>
             </label>
           </form>
-          ${currentAdmin.role === 'administrator' ? renderNotificationDetail(notificationSummary, incidencia.id, incidencia.estado) : ''}
         </div>
-        <div class="subtle-panel">
-          <h2>Editar incidencia</h2>
+        <div class="subtle-panel incidence-management">
+          <h2>Gestión</h2>
+          <details class="incidence-editor" data-incidence-editor${notice?.type === 'error' ? ' open' : ''}>
+            <summary>Editar incidencia y estado</summary>
           <form method="post" action="/admin/incidencias/${incidencia.id}" class="detail-edit-grid" data-incidencia-save-form>
             <div class="detail-edit-fields">
               <label class="full">Descripcion
@@ -4400,26 +4503,19 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               <p class="detail-save-status" data-incidencia-save-status role="status" aria-live="polite"></p>
             </div>
           </form>
-          <div class="incident-utility-row">
-            ${incidencia.reportes_solucion
-              ? `
-                <form method="post" action="/admin/incidencias/${incidencia.id}/clear-solution-reports" data-confirm="Se eliminaran los reportes de solucion y la incidencia se reabrira si estaba solucionada. ¿Continuar?">
-                  <button class="button-ghost detail-mini-button" type="submit">Limpiar solución</button>
-                </form>
-              `
-              : ''}
-            <div class="kv-list">
-              <div class="kv-item"><strong>Coordenadas</strong><span>${incidencia.latitud != null && incidencia.longitud != null ? `${escapeHtml(incidencia.latitud)}, ${escapeHtml(incidencia.longitud)}` : '-'}</span></div>
-            </div>
-          </div>
-          <div class="incident-danger-zone">
-            <button type="button" class="button-ghost detail-mini-button" data-open-delete-modal style="color: var(--danger); border-color: #efc8c0;">Eliminar incidencia</button>
-          </div>
+          </details>
+          <section class="contact-overview" aria-label="Contacto y avisos">
+            <h2>Contacto y avisos</h2>
+            <div class="contact-row"><span class="contact-row-label">Nombre</span><span class="contact-row-value">${escapeHtml(incidencia.nombre || 'Sin nombre')}</span></div>
+            ${notificationDialog ? `<div class="contact-row"><span class="contact-row-label">Correo</span><span class="contact-row-value">${notificationSummary.hasEmail ? 'Asociado' : 'Sin correo'}</span>${notificationSummary.hasEmail ? '<button class="detail-text-action" type="button" aria-haspopup="dialog" aria-controls="notification-dialog" data-open-notification-dialog="reveal">Ver correo</button>' : ''}</div>
+            <div class="contact-row"><span class="contact-row-label">Avisos</span><span class="contact-row-value">${escapeHtml(notificationStatusLabel(notificationSummary, incidencia.estado).replace(/^Avisos ([a-záéíóú])/, (_match, first) => first.toLocaleUpperCase('es-ES')))}</span><button class="detail-text-action" type="button" aria-haspopup="dialog" aria-controls="notification-dialog" data-open-notification-dialog="manage">Gestionar avisos</button></div>` : ''}
+          </section>
         </div>
       </section>
-      <section class="grid two">
-        <div class="subtle-panel">
-          <h2>Reportes de solucion</h2>
+      <section class="incidence-activity">
+        <h2>Actividad</h2>
+        <details class="incidence-secondary">
+          <summary><span>Votos de solución</span><span class="small">${incidencia.reportes_solucion || 0}</span></summary>
           ${solutionReports.length
             ? `
               <div class="report-list">
@@ -4437,9 +4533,16 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               </div>
             `
             : '<div class="empty-state">No hay reportes de solucion asociados.</div>'}
-        </div>
-        <div class="subtle-panel">
-          <h2>Reportes inadecuados</h2>
+            ${incidencia.reportes_solucion
+              ? `
+                <form method="post" action="/admin/incidencias/${incidencia.id}/clear-solution-reports" data-confirm="Se eliminaran los reportes de solucion y la incidencia se reabrira si estaba solucionada. ¿Continuar?">
+                  <button class="button-ghost detail-mini-button" type="submit">Limpiar solución</button>
+                </form>
+              `
+              : ''}
+        </details>
+        <details class="incidence-secondary">
+          <summary><span>Reportes inadecuados</span><span class="small">${incidencia.reportes_inadecuado || 0}</span></summary>
           ${inadequateReports.length
             ? `
               <div class="report-list">
@@ -4457,9 +4560,8 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               </div>
             `
             : '<div class="empty-state">No hay reportes inadecuados asociados.</div>'}
-        </div>
-      </section>
-      <details class="subtle-panel" style="margin-top:18px">
+        </details>
+      <details class="incidence-secondary">
         <summary><span>${escapeHtml(externalReportLabel)}</span><span class="small"><strong>${incidencia.avisos_ayuntamiento || 0}</strong> en total</span></summary>
         <p class="small">Cada fila corresponde a una persona distinta. La huella se muestra recortada y solo sirve para identificar el aviso al moderarlo.</p>
         ${externalReports.length
@@ -4483,7 +4585,7 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
             </div>`
           : '<div class="empty-state">No hay avisos individuales registrados en la aplicación.</div>'}
       </details>
-      <details class="subtle-panel" style="margin-top:18px" data-incidencia-timeline>
+      <details class="incidence-secondary" data-incidencia-timeline>
         <summary><span>Historial de la incidencia</span><span class="small">${timeline.length} acciones</span></summary>
         <div class="timeline-toolbar">
           <label>Quién
@@ -4515,6 +4617,11 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
           </table>
         </div>` : '<div class="empty-state">Aún no hay actividad registrada.</div>'}
       </details>
+      </section>
+          <div class="incident-danger-zone">
+            <button type="button" class="button-ghost detail-mini-button" data-open-delete-modal style="color: var(--danger); border-color: #efc8c0;">Eliminar incidencia</button>
+          </div>
+      ${notificationDialog}
       <div class="modal-backdrop" id="delete-incidencia-modal" aria-hidden="true">
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="delete-incidencia-title">
           <div class="modal-header">
@@ -4583,18 +4690,22 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
           const viewEmailForm = document.querySelector('[data-notification-view-email]');
           const viewEmailButton = viewEmailForm?.querySelector('[data-view-email-button]');
           const viewEmailResult = document.querySelector('[data-view-email-result]');
-          if (viewEmailButton && viewEmailResult) {
+          const notificationModal = document.getElementById('notification-dialog');
+          if (notificationModal) {
+            let lastNotificationOpener = null;
             let pending = null;
             const clearEmail = () => {
               pending?.abort();
               pending = null;
-              viewEmailResult.textContent = '';
-              viewEmailButton.disabled = false;
-              viewEmailButton.textContent = 'Ver correo';
-              viewEmailButton.setAttribute('aria-expanded', 'false');
+              if (viewEmailResult) viewEmailResult.textContent = '';
+              if (viewEmailButton) {
+                viewEmailButton.disabled = false;
+                viewEmailButton.textContent = 'Ver correo';
+                viewEmailButton.setAttribute('aria-expanded', 'false');
+              }
             };
-            viewEmailForm.addEventListener('submit', event => event.preventDefault());
-            viewEmailButton.addEventListener('click', async () => {
+            viewEmailForm?.addEventListener('submit', event => event.preventDefault());
+            viewEmailButton?.addEventListener('click', async () => {
               if (pending) return;
               if (viewEmailButton.getAttribute('aria-expanded') === 'true') {
                 clearEmail();
@@ -4639,6 +4750,28 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
                 }
               }
             });
+            document.querySelectorAll('[data-open-notification-dialog]').forEach(opener => opener.addEventListener('click', () => {
+              if (notificationModal.open) return;
+              lastNotificationOpener = opener;
+              clearEmail();
+              notificationModal.showModal();
+              if (opener.dataset.openNotificationDialog === 'reveal') viewEmailButton?.click();
+            }));
+            const closeNotificationModal = () => { clearEmail(); notificationModal.close(); };
+            notificationModal.querySelector('[data-close-notification-dialog]')?.addEventListener('click', closeNotificationModal);
+            notificationModal.addEventListener('close', () => {
+              clearEmail();
+              notificationModal.querySelectorAll('details').forEach(section => { section.open = false; });
+              const match = notificationModal.querySelector('input[name="email"]');
+              if (match) match.value = '';
+              lastNotificationOpener?.focus();
+            });
+            notificationModal.addEventListener('cancel', clearEmail);
+            notificationModal.addEventListener('click', event => {
+              if (event.target !== notificationModal) return;
+              const bounds = notificationModal.getBoundingClientRect();
+              if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeNotificationModal();
+            });
             window.addEventListener('pagehide', clearEmail);
             document.addEventListener('visibilitychange', () => {
               if (document.hidden) clearEmail();
@@ -4674,6 +4807,9 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               if (!response.ok) throw new Error(result.error || 'No se ha podido guardar la incidencia.');
               incidenciaSaveStatus.className = 'detail-save-status success';
               incidenciaSaveStatus.textContent = result.message;
+              const refreshedUrl = new URL(window.location.href);
+              refreshedUrl.searchParams.set('message', result.message || 'Incidencia actualizada correctamente');
+              window.location.replace(refreshedUrl.toString());
             } catch (error) {
               incidenciaSaveStatus.className = 'detail-save-status error';
               incidenciaSaveStatus.textContent = error.message || 'No se ha podido guardar la incidencia.';
@@ -4813,6 +4949,10 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
             marker.off('dragend').on('dragend', () => { const point = marker.getLatLng(); setLocation(point.lat, point.lng, false); });
           };
           setLocation(start[0], start[1], false, false);
+          const editor = document.querySelector('[data-incidence-editor]');
+          editor?.addEventListener('toggle', () => {
+            if (editor.open) requestAnimationFrame(() => { map.invalidateSize(); map.panTo(marker.getLatLng(), { animate: false }); });
+          });
           map.on('click', (event) => { if (editingMap) setLocation(event.latlng.lat, event.latlng.lng); });
           editToggle?.addEventListener('click', () => { editingMap = !editingMap; updateEditingState(); });
           updateEditingState();
@@ -5471,7 +5611,7 @@ function renderDashboardPage({ currentAdmin, notice, dashboard, updateStatus, cs
   });
 }
 
-function renderAdminNavigation(activeNav, currentAdmin = {}) {
+function renderAdminNavigation(activeNav, currentAdmin = {}, { detail = false, csrfToken = '' } = {}) {
   const isModerator = currentAdmin.role === 'moderator';
   const externalReportLabel = getExternalReportLabel(currentAdmin);
   const externalReportLink = currentAdmin.externalReportsAvailable
@@ -5536,6 +5676,7 @@ function renderAdminNavigation(activeNav, currentAdmin = {}) {
           <button type="button" class="button-ghost admin-nav-drawer-close" data-admin-nav-close aria-label="Cerrar menú"><i class="mdi mdi-close" aria-hidden="true"></i></button>
         </div>
         ${renderNav('Cambiar sección')}
+        ${detail ? `<div style="border-top:1px solid var(--line);margin-top:16px;padding-top:12px"><p class="small">Sesión iniciada como <strong>${escapeHtml(currentAdmin.username)}</strong></p><form method="post" action="/admin/logout"><input type="hidden" name="_csrf" value="${escapeAttr(csrfToken)}"><button class="button-ghost" type="submit">Cerrar sesión</button></form></div>` : ''}
       </div>
     </div>`;
 }

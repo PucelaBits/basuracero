@@ -25,13 +25,16 @@ test('settings, v4/v5 consent, real admin batch, claim, pause, ack and erasure t
  await request(app).post('/api/notificaciones/consentir-adicional').send({incidenciaId:old.id,codigoUnico:'incorrect',consent:true,policyVersion:'v5-manual-extra'});expect((await sub(old.id)).manual_consented_at).toBeNull();await request(app).post('/api/notificaciones/consentir-adicional').send({incidenciaId:old.id,codigoUnico:old.codigoUnico,consent:true,policyVersion:'v5-manual-extra'});expect((await sub(old.id)).manual_policy_version).toBe('v5-manual-extra');
  const revealPath=id=>'/admin/incidencias/'+id+'/notificaciones/ver-correo';
  const initialDetail=await admin.get('/admin/incidencias/'+fresh.id);expect(initialDetail.status).toBe(200);expect(initialDetail.text).not.toContain('fresh@example.invalid');
- expect(initialDetail.text.indexOf('<h2>Fotos</h2>')).toBeLessThan(initialDetail.text.indexOf('<section class="notification-contact"'));
+ expect(initialDetail.text).toContain('<section class="contact-overview"');
+ expect(initialDetail.text).toContain('<dialog class="notification-dialog"');
+ expect(initialDetail.text.indexOf('<h2>Fotos</h2>')).toBeLessThan(initialDetail.text.indexOf('<section class="contact-overview"'));
+ expect(initialDetail.text.indexOf('<section class="contact-overview"')).toBeLessThan(initialDetail.text.indexOf('<dialog class="notification-dialog"'));
  expect(initialDetail.text).toContain('<details class="notification-contact-details">');
  expect(initialDetail.text).toContain('Historial y privacidad');
  expect(initialDetail.text).toContain('Dar de baja');
  expect(initialDetail.text).toContain('Recordatorio adicional: Sin recordatorio previo aceptado');
  expect(initialDetail.text).not.toContain('/notificaciones/manual"');
- const modDetail=await moderator.get('/admin/incidencias/'+fresh.id);expect(modDetail.text).not.toContain('<section class="notification-contact"');
+ const modDetail=await moderator.get('/admin/incidencias/'+fresh.id);expect(modDetail.text).toContain('<section class="contact-overview"');expect(modDetail.text).not.toContain('<dialog class="notification-dialog"');expect(modDetail.text).not.toContain('data-open-notification-dialog="reveal"');expect(modDetail.text).not.toContain('data-open-notification-dialog="manage"');
 
  const unauth=await request(app).post(revealPath(fresh.id)).type('form').send({_csrf:csrfAdmin});expect(unauth.status).not.toBe(200);expect(unauth.text).not.toContain('fresh@example.invalid');
  const modToken=csrf(await moderator.get('/admin/incidencias'));const denied=await formPost(moderator,revealPath(fresh.id),{_csrf:modToken});expect(denied.status).toBe(403);expect(denied.text).not.toContain('fresh@example.invalid');
@@ -44,7 +47,7 @@ test('settings, v4/v5 consent, real admin batch, claim, pause, ack and erasure t
  expect((await formPost(admin,revealPath(999999),{_csrf:csrfAdmin})).body).toEqual(missing.body);
  expect((await sql.get("SELECT COUNT(*) n FROM admin_audit_log WHERE action='view_notification_email'")).n).toBe(1);
  const oldSid=await ageReminder(old.id),newSid=await ageReminder(fresh.id),closeSid=await ageReminder(closes.id);await ageReminder(stale.id);
- const eligibleDetail=await admin.get('/admin/incidencias/'+fresh.id);expect(eligibleDetail.text).toContain('/notificaciones/manual"');expect(eligibleDetail.text).toContain('Recordatorio adicional</button>');expect(eligibleDetail.text).not.toContain('fresh@example.invalid');
+ const eligibleDetail=await admin.get('/admin/incidencias/'+fresh.id);expect(eligibleDetail.text).toContain('/notificaciones/manual"');expect(eligibleDetail.text).toContain('Enviar recordatorio adicional</button>');expect(eligibleDetail.text).not.toContain('fresh@example.invalid');
  const noConsentDetail=await admin.get('/admin/incidencias/'+stale.id);expect(noConsentDetail.text).not.toContain('/notificaciones/manual"');expect(noConsentDetail.text).toContain('Recordatorio adicional: Sin permiso adicional');
 
  const privateList=await admin.get('/admin/incidencias?notification=eligible');expect(privateList.status).toBe(200);strictNoSecrets(privateList.text);for(const email of ['old@example.invalid','fresh@example.invalid','closes@example.invalid','stale@example.invalid'])expect(privateList.text).not.toContain(email);expect(privateList.text).toContain('Seleccionar todas las elegibles');
