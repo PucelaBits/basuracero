@@ -3980,7 +3980,16 @@ function renderLayout({ title, body, currentAdmin, notice, csrfToken, pageClass 
         .incidence-detail-page .notification-dialog .notification-primary { background: var(--detail-link); color: #fff; }
         .incidence-detail-page .notification-dialog .notification-contact-details { border-top: 1px solid var(--line); padding-top: 8px; }
         .incidence-detail-page .notification-dialog .notification-contact-details > summary { cursor: pointer; min-height: 44px; padding: 10px 0; }
-        .incidence-detail-page .notification-dialog [data-view-email-result] { overflow-wrap: anywhere; margin: 0; }
+        .incidence-detail-page .notification-dialog .modal-header { margin-bottom: 4px; }
+        .incidence-detail-page .notification-dialog .notification-email-reveal { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 44px; margin: 4px 0; }
+        .incidence-detail-page .notification-dialog .notification-email-reveal [data-view-email-result] { font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+        .incidence-detail-page .notification-dialog .notification-email-reveal button { min-height: 44px; width: auto; margin: 0; }
+        .incidence-detail-page .notification-dialog .notification-last-send { margin: 4px 0 0; }
+        .incidence-detail-page .notification-dialog .notification-contact-actions { margin: 12px 0; gap: 6px; }
+        .incidence-detail-page .notification-dialog .notification-contact-actions .notification-primary:disabled { background: #e4e3e1; color: #67676b; opacity: 1; }
+        .incidence-detail-page .notification-dialog .notification-reminder-reason { font-size: 13px; color: var(--muted); margin: 0 0 6px; line-height: 1.4; }
+        .incidence-detail-page .notification-dialog .notification-contact-details { padding-top: 0; }
+        .incidence-detail-page .notification-dialog [data-view-email-result] { overflow-wrap: anywhere; margin: 0; min-width: 0; }
         .incidence-detail-page:has(.notification-dialog[open]) { overflow: hidden; }
         @media (max-width: 1100px) {
           .incidence-detail-page .detail-grid { grid-template-columns: 1fr; gap: 18px; }
@@ -4286,40 +4295,60 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
   if (!summary.hasEmail && !history.length && !summary.closedByEmail && summary.lastPendingObservedAt == null && summary.municipalConfirmedAt == null) return '';
   const base = `/admin/incidencias/${incidenceId}/notificaciones`;
   const actionForm = (action, label, confirmation, input = '') => `<form method="post" action="${base}/${action}" class="stack"><input type="hidden" name="confirm" value="1">${input}<button type="submit" class="button-ghost detail-mini-button" onclick="return window.confirm('${escapeAttr(confirmation)}')">${label}</button></form>`;
+  const manualAvailable = incidentState === 'activa' && summary.active && summary.manualEligible;
+  const manualBlockedLabels = {
+    'not-open': 'Incidencia cerrada.',
+    'not-active': 'Avisos desactivados.',
+    'no-consent': 'Sin permiso adicional.',
+    'no-accepted-reminder': 'Pendiente del primer recordatorio.',
+    cooldown: 'Plazo mínimo pendiente.',
+    'automatic-priority': 'Aviso prioritario pendiente.',
+    'already-programmed': 'Recordatorio ya programado o enviado.',
+    'manual-disabled': 'Recordatorios desactivados.',
+    'queue-capacity': 'Cola de envíos llena.'
+  };
+  const validDays = Number.isSafeInteger(summary.manualCooldownDays) && summary.manualCooldownDays > 0;
+  const validEarliest = Number.isSafeInteger(summary.manualEarliestAt) && summary.manualEarliestAt > 0 &&
+    Number.isFinite(new Date(summary.manualEarliestAt < 1e12 ? summary.manualEarliestAt * 1000 : summary.manualEarliestAt).getTime());
+  const manualBlockedReason = summary.manualReason === 'no-accepted-reminder' && validDays
+    ? `${summary.manualCooldownDays} ${summary.manualCooldownDays === 1 ? 'día' : 'días'} tras el primer recordatorio.`
+    : summary.manualReason === 'cooldown' && validEarliest
+      ? `Desde el ${notificationDate(summary.manualEarliestAt)}.`
+      : manualBlockedLabels[summary.manualReason] ||
+        (incidentState !== 'activa' ? manualBlockedLabels['not-open'] : !summary.active ? manualBlockedLabels['not-active'] : 'No disponible.');
   return `<dialog class="notification-dialog" id="notification-dialog" aria-modal="true" aria-labelledby="notification-contact-heading">
     <div class="modal-header">
       <h2 id="notification-contact-heading">Avisos por correo</h2>
       <button type="button" class="button-ghost modal-close" data-close-notification-dialog autofocus>Cerrar</button>
     </div>
-    <p class="small"><strong>Estado:</strong> ${escapeHtml(notificationStatusLabel(summary, incidentState))}</p>
-    ${summary.hasEmail ? `<div class="contact-row">
-      <span class="contact-row-label">Correo</span>
-      <form method="post" action="${base}/ver-correo" data-notification-view-email>
-        <button type="button" class="detail-text-action" aria-expanded="false" aria-controls="notification-view-email-result" data-view-email-button>Ver correo</button>
-      </form>
+    ${summary.hasEmail ? `<form method="post" action="${base}/ver-correo" data-notification-view-email hidden></form>
+    <div class="notification-email-reveal" data-notification-email-reveal hidden>
+      <span id="notification-view-email-result" role="status" aria-live="polite" data-view-email-result></span>
+      <button type="button" class="detail-text-action" aria-label="Ocultar correo" aria-controls="notification-view-email-result" data-view-email-button hidden>Ocultar</button>
     </div>
-    <p id="notification-view-email-result" class="small" role="status" aria-live="polite" data-view-email-result></p>
-    <p class="small"><strong>Último envío:</strong> ${summary.lastSentAt == null ? 'Sin envíos registrados' : notificationDate(summary.lastSentAt)}</p>` : ''}
-    ${summary.hasEmail ? `<div class="notification-contact-actions">
-      ${incidentState === 'activa' && summary.active && summary.manualEligible ? `<form method="post" action="${base}/manual"><button type="submit" class="notification-primary">Enviar recordatorio adicional</button></form>` : ''}
+    <p class="small notification-last-send">${summary.lastSentAt == null ? 'Sin envíos' : `Último: ${notificationDate(summary.lastSentAt)}`}</p>
+    <div class="notification-contact-actions">
+      ${manualAvailable ? `<form method="post" action="${base}/manual"><button type="submit" class="notification-primary">Enviar recordatorio adicional</button></form>` : `<button type="button" class="notification-primary" disabled aria-describedby="notification-manual-reason">Enviar recordatorio adicional</button><p class="notification-reminder-reason" id="notification-manual-reason">${escapeHtml(manualBlockedReason)}</p>`}
       ${summary.active ? actionForm('cancelar','Dar de baja','¿Cancelar los avisos sin eliminar el correo?') : ''}
     </div>` : ''}
     <details class="notification-contact-details">
-      <summary>Historial y privacidad</summary>
-      ${summary.hasEmail ? `<p class="small">Alta: ${notificationDate(summary.createdAt)}</p>` : ''}
-      ${summary.hasEmail ? `<p class="small"><strong>${summary.emailVerified ? 'Correo verificado' : 'Correo no verificado'}</strong>${summary.emailVerified && summary.emailVerifiedAt != null ? ` · ${notificationDate(summary.emailVerifiedAt)}` : ''}</p>
-      <p class="small">${summary.manualConsent ? 'Con permiso adicional' : 'Sin permiso adicional'}</p>` : ''}
+      <summary>Historial</summary>
       ${summary.closedByEmail ? '<p class="small"><strong>Cerrada desde enlace de correo</strong></p>' : ''}
       ${summary.lastPendingObservedAt != null ? `<p class="small"><strong>Última comprobación: sigue pendiente</strong> ${notificationDate(summary.lastPendingObservedAt)}</p>` : ''}
       ${summary.municipalConfirmedAt != null ? `<p class="small"><strong>Confirmó haber avisado al organismo</strong> · ${notificationDate(summary.municipalConfirmedAt)} (${summary.municipalConfirmedSource === 'email_link' ? 'desde el correo' : 'desde su aviso'}). No acredita recepción.</p>` : ''}
-      ${summary.hasEmail && summary.municipalConsent ? '<p class="small">Con permiso para recordar que avise al organismo.</p>' : ''}
-      ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : '<p class="small">No hay historial registrado.</p>'}
-      ${summary.hasEmail && incidentState === 'activa' && !summary.manualEligible ? `<p class="small">Recordatorio adicional: ${escapeHtml(notificationReasonLabels[summary.manualReason] || 'Elegibilidad no registrada')}</p>` : ''}
-      ${summary.hasEmail ? `<div class="notification-privacy-actions">
+      ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : (!summary.closedByEmail && summary.lastPendingObservedAt == null && summary.municipalConfirmedAt == null ? '<p class="small">No hay actividad registrada.</p>' : '')}
+    </details>
+    ${summary.hasEmail ? `<details class="notification-contact-details">
+      <summary>Privacidad</summary>
+      ${summary.createdAt == null ? '' : `<p class="small">Alta: ${notificationDate(summary.createdAt)}</p>`}
+      <p class="small"><strong>${summary.emailVerified ? 'Correo verificado' : 'Correo no verificado'}</strong>${summary.emailVerified && summary.emailVerifiedAt != null ? ` · ${notificationDate(summary.emailVerifiedAt)}` : ''}</p>
+      <p class="small">${summary.manualConsent ? 'Con permiso adicional' : 'Sin permiso adicional'}</p>
+      ${summary.municipalConsent ? '<p class="small">Con permiso para recordar que avise al organismo.</p>' : ''}
+      <div class="notification-privacy-actions">
         ${actionForm('eliminar','Eliminar correo','¿Eliminar el correo y el historial de envíos sin borrar la incidencia?')}
         <details><summary>Cotejar y eliminar correo</summary><p class="small">Introduce la dirección indicada por la persona. No se mostrará el correo almacenado.</p>${actionForm('cotejar-y-eliminar','Cotejar y eliminar','¿Eliminar el correo solo si coincide?','<label>Correo indicado<input name="email" type="email" maxlength="254" autocomplete="off" required></label>')}</details>
-      </div>` : ''}
-    </details>
+      </div>
+    </details>` : ''}
   </dialog>`;
 }
 function renderNotificationBatchPage({ currentAdmin, csrfToken, preview, batchId, result, dailyLimit = 10 }) {
@@ -4688,7 +4717,8 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
             return acc;
           }, {}))};
           const viewEmailForm = document.querySelector('[data-notification-view-email]');
-          const viewEmailButton = viewEmailForm?.querySelector('[data-view-email-button]');
+          const viewEmailButton = document.querySelector('[data-view-email-button]');
+          const viewEmailRow = document.querySelector('[data-notification-email-reveal]');
           const viewEmailResult = document.querySelector('[data-view-email-result]');
           const notificationModal = document.getElementById('notification-dialog');
           if (notificationModal) {
@@ -4698,19 +4728,18 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               pending?.abort();
               pending = null;
               if (viewEmailResult) viewEmailResult.textContent = '';
-              if (viewEmailButton) {
-                viewEmailButton.disabled = false;
-                viewEmailButton.textContent = 'Ver correo';
-                viewEmailButton.setAttribute('aria-expanded', 'false');
-              }
+              if (viewEmailRow) viewEmailRow.hidden = true;
+              if (viewEmailButton) viewEmailButton.hidden = true;
             };
             viewEmailForm?.addEventListener('submit', event => event.preventDefault());
-            viewEmailButton?.addEventListener('click', async () => {
-              if (pending) return;
-              if (viewEmailButton.getAttribute('aria-expanded') === 'true') {
-                clearEmail();
-                return;
-              }
+            viewEmailButton?.addEventListener('click', () => {
+              clearEmail();
+              notificationModal.querySelector('[data-close-notification-dialog]')?.focus();
+            });
+            const revealEmail = async () => {
+              if (pending || !viewEmailForm || !viewEmailRow || !viewEmailResult || !viewEmailButton) return;
+              viewEmailRow.hidden = false;
+              viewEmailButton.hidden = true;
               const csrf = viewEmailForm.querySelector('input[name="_csrf"]')?.value;
               if (!csrf) {
                 viewEmailResult.textContent = 'No se ha podido consultar el correo.';
@@ -4718,7 +4747,6 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               }
               const controller = new AbortController();
               pending = controller;
-              viewEmailButton.disabled = true;
               viewEmailResult.textContent = 'Consultando…';
               try {
                 const response = await fetch(viewEmailForm.action, {
@@ -4739,23 +4767,19 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
                 if (result?.ok !== true || typeof result.email !== 'string' || !result.email.trim() || result.email.length > 254) throw new Error('unavailable');
                 if (pending !== controller) return;
                 viewEmailResult.textContent = result.email;
-                viewEmailButton.textContent = 'Ocultar correo';
-                viewEmailButton.setAttribute('aria-expanded', 'true');
+                viewEmailButton.hidden = false;
               } catch (_) {
                 if (pending === controller) viewEmailResult.textContent = 'No se ha podido consultar el correo.';
               } finally {
-                if (pending === controller) {
-                  pending = null;
-                  viewEmailButton.disabled = false;
-                }
+                if (pending === controller) pending = null;
               }
-            });
+            };
             document.querySelectorAll('[data-open-notification-dialog]').forEach(opener => opener.addEventListener('click', () => {
               if (notificationModal.open) return;
               lastNotificationOpener = opener;
               clearEmail();
               notificationModal.showModal();
-              if (opener.dataset.openNotificationDialog === 'reveal') viewEmailButton?.click();
+              if (opener.dataset.openNotificationDialog === 'reveal') revealEmail();
             }));
             const closeNotificationModal = () => { clearEmail(); notificationModal.close(); };
             notificationModal.querySelector('[data-close-notification-dialog]')?.addEventListener('click', closeNotificationModal);

@@ -30,9 +30,9 @@ test('settings, v4/v5 consent, real admin batch, claim, pause, ack and erasure t
  expect(initialDetail.text.indexOf('<h2>Fotos</h2>')).toBeLessThan(initialDetail.text.indexOf('<section class="contact-overview"'));
  expect(initialDetail.text.indexOf('<section class="contact-overview"')).toBeLessThan(initialDetail.text.indexOf('<dialog class="notification-dialog"'));
  expect(initialDetail.text).toContain('<details class="notification-contact-details">');
- expect(initialDetail.text).toContain('Historial y privacidad');
+ expect(initialDetail.text).toContain('<summary>Historial</summary>');expect(initialDetail.text).toContain('<summary>Privacidad</summary>');
  expect(initialDetail.text).toContain('Dar de baja');
- expect(initialDetail.text).toContain('Recordatorio adicional: Sin recordatorio previo aceptado');
+ expect(initialDetail.text).toContain('30 días tras el primer recordatorio.');expect(initialDetail.text).toContain('disabled aria-describedby="notification-manual-reason">Enviar recordatorio adicional');
  expect(initialDetail.text).not.toContain('/notificaciones/manual"');
  const modDetail=await moderator.get('/admin/incidencias/'+fresh.id);expect(modDetail.text).toContain('<section class="contact-overview"');expect(modDetail.text).not.toContain('<dialog class="notification-dialog"');expect(modDetail.text).not.toContain('data-open-notification-dialog="reveal"');expect(modDetail.text).not.toContain('data-open-notification-dialog="manage"');
 
@@ -48,7 +48,7 @@ test('settings, v4/v5 consent, real admin batch, claim, pause, ack and erasure t
  expect((await sql.get("SELECT COUNT(*) n FROM admin_audit_log WHERE action='view_notification_email'")).n).toBe(1);
  const oldSid=await ageReminder(old.id),newSid=await ageReminder(fresh.id),closeSid=await ageReminder(closes.id);await ageReminder(stale.id);
  const eligibleDetail=await admin.get('/admin/incidencias/'+fresh.id);expect(eligibleDetail.text).toContain('/notificaciones/manual"');expect(eligibleDetail.text).toContain('Enviar recordatorio adicional</button>');expect(eligibleDetail.text).not.toContain('fresh@example.invalid');
- const noConsentDetail=await admin.get('/admin/incidencias/'+stale.id);expect(noConsentDetail.text).not.toContain('/notificaciones/manual"');expect(noConsentDetail.text).toContain('Recordatorio adicional: Sin permiso adicional');
+ const noConsentDetail=await admin.get('/admin/incidencias/'+stale.id);expect(noConsentDetail.text).not.toContain('/notificaciones/manual"');expect(noConsentDetail.text).toContain('Sin permiso adicional.');
 
  const privateList=await admin.get('/admin/incidencias?notification=eligible');expect(privateList.status).toBe(200);strictNoSecrets(privateList.text);for(const email of ['old@example.invalid','fresh@example.invalid','closes@example.invalid','stale@example.invalid'])expect(privateList.text).not.toContain(email);expect(privateList.text).toContain('Seleccionar todas las elegibles');
  const modCsrf=csrf(await moderator.get('/admin/incidencias'));expect((await formPost(moderator,'/admin/incidencias/notificaciones/lote/preview',{selectedIds:[old.id],_csrf:modCsrf})).status).toBe(403);

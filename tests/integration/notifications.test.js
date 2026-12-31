@@ -162,9 +162,13 @@ test('v5 explicit marker only; no retroactive or stale consent, owner proof and 
 });
 test('cooldown consent snapshot, one manual, dynamic days in message, idempotent audit and private ledger',async()=>{
  runtimePolicy.manualEnabled=true;runtimePolicy.manualCooldownDays=60;
- const item=await subscribed({consentVersion:V5});now+=7*DAY;await acceptedReminder(item);
- runtimePolicy.manualCooldownDays=30;now+=30*DAY;expect((await summary(1)).manualReason).toBe('cooldown');
+ const item=await subscribed({consentVersion:V5});
+ expect(await summary(1)).toMatchObject({manualReason:'no-accepted-reminder',manualCooldownDays:60,manualEarliestAt:null});
+ now+=7*DAY;await acceptedReminder(item);const firstAcceptedAt=now;
+ runtimePolicy.manualCooldownDays=30;now+=30*DAY;
+ expect(await summary(1)).toMatchObject({manualReason:'cooldown',manualCooldownDays:60,manualEarliestAt:firstAcceptedAt+60*DAY});
  now+=30*DAY-1;expect((await preview([1])).counts).toEqual({cooldown:1});now++;
+ expect(await summary(1)).toMatchObject({manualReason:'eligible',manualCooldownDays:60,manualEarliestAt:firstAcceptedAt+60*DAY});
  const p=await preview([1,1]);expect(p.selected).toBe(1);expect(p.eligibleIds).toEqual([1]);expect(p.canConfirm).toBe(true);
  const result=await batch(p);expect(result.queued).toBe(1);expect(await batch(p)).toEqual(result);
  expect((await get('SELECT count(*) n FROM notification_admin_batches')).n).toBe(1);expect((await get('SELECT count(*) n FROM notification_admin_events')).n).toBe(1);

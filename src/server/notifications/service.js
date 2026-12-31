@@ -249,6 +249,12 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     if(!strictId(incidenceId))throw error('INVALID_SELECTION',400);
     return transaction(async()=>{await requireAdmin(adminId);const current=await policy();const row=(await adminRows([Number(incidenceId)])).get(Number(incidenceId));
       const result=summary(row,Number(incidenceId),clock(),current);
+      // Private display-only projection: reflect the same effective cooldown and
+      // receipt timestamp as classifyManual. This is a minimum date, not permission
+      // to send; classification and the claim/queue guards remain authoritative.
+      result.manualCooldownDays=result.hasEmail?Math.max(current.manualCooldownDays,row.manual_cooldown_days||30):null;
+      result.manualEarliestAt=result.hasEmail&&row.reminder_state==='sent'&&row.reminder_sent!=null
+        ?Math.max(row.reminder_sent,row.reminder_claimed||0)+result.manualCooldownDays*DAY:null;
       result.emailVerified=result.hasEmail&&row.email_verified_at!=null;
       result.emailVerifiedAt=result.emailVerified?row.email_verified_at:null;
       result.closedByEmail=row?.incident_state==='solucionada'&&row?.closure_channel==='correo';
