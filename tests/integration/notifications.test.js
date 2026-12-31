@@ -19,11 +19,11 @@ async function subscribed({id=1,email='vecina@example.invalid',ownerCode='owner'
 }
 beforeEach(async()=>{
  dir=fs.mkdtempSync(path.join(os.tmpdir(),'bc-notification-test-'));dbPath=path.join(dir,'test.sqlite');db=new sqlite3.Database(dbPath);
- await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
+ await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,fecha_solucion DATETIME,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
  const migrations=path.join(__dirname,'../../src/server/migrations');
  await exec(fs.readFileSync(path.join(migrations,'20261229_add_notifications.sql'),'utf8'));
- for(const name of fs.readdirSync(migrations).filter(name=>/^20261230_\d+_notification.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
- await exec("CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
+ for(const name of fs.readdirSync(migrations).filter(name=>/^202612(?:30|31)_\d+_notification.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
+ await exec("CREATE TABLE activity_log(id INTEGER PRIMARY KEY,event_type TEXT,event_group TEXT,actor_type TEXT,incidencia_id INTEGER,created_at DATETIME);CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
  now=1000000000;const uploadsDir=path.join(dir,'uploads');fs.mkdirSync(uploadsDir);runtimePolicy={...config,uploadsDir,manualEnabled:false};service=createNotificationService({dbPath,config:{...config,uploadsDir},clock:()=>now,readPolicy:async()=>runtimePolicy});
 });
 afterEach(async()=>{await service.close();await new Promise(r=>db.close(r));});
@@ -82,18 +82,19 @@ test('one address cannot be spammed by many distinct author reports even after c
 
 test('scoped response records a negative observation once, without changing state or privileges',async()=>{
  const item=await subscribed();const job=await claimEvent(item,await vote(1));await ack(job);const t=actionToken(job.text);
- expect(await service.respond({token:t,choice:'no'})).toEqual({ok:true,incidenciaId:1,choice:'no',state:'activa'});
- expect(await service.respond({token:t,choice:'si'})).toBeNull();expect(await service.respond({token:t,choice:'no'})).toBeNull();
+ expect(await service.respond({token:t,choice:'no'})).toEqual({ok:true,incidenciaId:1,choice:'no',state:'activa',closedByEmail:false,replayed:false});
+ expect((await get('SELECT email_verified_at FROM notification_subscriptions')).email_verified_at).toBe(now);
+ expect(await service.respond({token:t,choice:'si'})).toBeNull();expect(await service.respond({token:t,choice:'no'})).toEqual({ok:true,incidenciaId:1,choice:'no',state:'activa',closedByEmail:false,replayed:true});
  expect(await get('SELECT incidencia_id,observed_at FROM notification_observations')).toEqual({incidencia_id:1,observed_at:now});expect((await get('SELECT estado FROM incidencias WHERE id=1')).estado).toBe('activa');
 });
-test('affirmative response only returns public vote destination; no automatic vote or owner closure',async()=>{
+test('affirmative response closes via distinct email channel without a phantom vote',async()=>{
  const item=await subscribed();const voteId=await vote(1);const job=await claimEvent(item,voteId);const t=actionToken(job.text);
- expect(await service.respond({token:t,choice:'si'})).toEqual({ok:true,incidenciaId:1,choice:'si',state:'activa'});
- expect((await get('SELECT COUNT(*) n FROM reportes_solucion')).n).toBe(1);expect((await get('SELECT estado FROM incidencias WHERE id=1')).estado).toBe('activa');expect(await get('SELECT id FROM notification_observations')).toBeUndefined();
+ expect(await service.respond({token:t,choice:'si'})).toEqual({ok:true,incidenciaId:1,choice:'si',state:'solucionada',closedByEmail:true,replayed:false});
+ expect((await get('SELECT COUNT(*) n FROM reportes_solucion')).n).toBe(1);expect(await get('SELECT estado,cierre_origen,cierre_canal FROM incidencias WHERE id=1')).toEqual({estado:'solucionada',cierre_origen:null,cierre_canal:'correo'});expect(await get('SELECT id FROM notification_observations')).toBeUndefined();
 });
 test('closure action remains usable with retained email, cannot reopen from unverified inbox; expiry/baja revoke',async()=>{
  const item=await subscribed();await run("UPDATE incidencias SET estado='solucionada' WHERE id=1");const job=await claimClosure(item);await ack(job);const t=actionToken(job.text);
- expect((await get('SELECT email_ciphertext FROM notification_subscriptions')).email_ciphertext).toBeTruthy();expect(await service.respond({token:t,choice:'no'})).toEqual({ok:true,incidenciaId:1,choice:'no',state:'solucionada'});expect((await get('SELECT estado FROM incidencias WHERE id=1')).estado).toBe('solucionada');
+ expect((await get('SELECT email_ciphertext FROM notification_subscriptions')).email_ciphertext).toBeTruthy();expect(await service.respond({token:t,choice:'no'})).toEqual({ok:true,incidenciaId:1,choice:'no',state:'solucionada',closedByEmail:false,replayed:false});expect((await get('SELECT estado FROM incidencias WHERE id=1')).estado).toBe('solucionada');
  const second=await subscribed({id:2,email:'other@example.invalid',ownerCode:'other'});const event=await claimEvent(second,await vote(2));await service.cancel(token(event.text));expect(await service.respond({token:actionToken(event.text),choice:'no'})).toBeNull();
  const third=await subscribed({id:3,email:'three@example.invalid',ownerCode:'three'});const other=await claimEvent(third,await vote(3));now+=7*DAY+1;await service.cleanup();expect(await service.respond({token:actionToken(other.text),choice:'no'})).toBeNull();
 });
@@ -212,4 +213,66 @@ test('FIFO 10 daily manual claims, recipient and aggregate closure reserves, no 
  expect((await service.candidates()).items.filter(x=>x.manualEligible)).toHaveLength(0);
  // Automatic closure still has reserved global capacity.
  const closing=entries[0];await run("UPDATE incidencias SET estado='solucionada',cierre_origen='votos' WHERE id=10");expect((await claimClosure(closing))?.kind).toBe('closure');
+});
+
+test('same yes replay is idempotent and stops delivery without owner/voter fiction',async()=>{
+ const item=await subscribed();expect((await get('SELECT email_verified_at FROM notification_subscriptions')).email_verified_at).toBeNull();
+ const job=await claimEvent(item,await vote(1));const t=actionToken(job.text);
+ const result=await service.respond({token:t,choice:'si'});expect(result).toMatchObject({state:'solucionada',closedByEmail:true,replayed:false});
+ const verified=now;now++;
+ expect(await service.respond({token:t,choice:'si'})).toMatchObject({state:'solucionada',closedByEmail:true,replayed:true});
+ expect(await service.respond({token:t,choice:'no'})).toBeNull();
+ expect(await get("SELECT state,stopped_reason,email_verified_at FROM notification_subscriptions")).toEqual({state:'retained',stopped_reason:'email-closed',email_verified_at:verified});
+ expect(await get("SELECT COUNT(*) n FROM activity_log WHERE event_type='incidencia_resuelta_por_correo'")).toEqual({n:1});
+ expect(await get('SELECT COUNT(*) n FROM reportes_solucion')).toEqual({n:1});
+ expect((await service.candidates()).items).toHaveLength(0);expect(await claimClosure(item)).toBeNull();await ack(job);
+ expect(await get('SELECT COUNT(*) n FROM notification_jobs')).toEqual({n:0});
+ expect(await summary(1)).toMatchObject({emailVerified:true,emailVerifiedAt:verified,closedByEmail:true});
+ await service.cancel(token(job.text),'stop');expect(await service.respond({token:t,choice:'si'})).toBeNull();expect((await summary(1)).emailVerified).toBe(true);
+ await service.cancel(token(job.text),'delete');expect((await get('SELECT email_verified_at FROM notification_subscriptions')).email_verified_at).toBeNull();
+});
+test('opposite choices concurrent are mutually exclusive',async()=>{
+ const item=await subscribed();const job=await claimEvent(item,await vote(1));let t=actionToken(job.text);
+ const both=await Promise.all([service.respond({token:t,choice:'si'}),service.respond({token:t,choice:'no'})]);expect(both.filter(Boolean)).toHaveLength(1);
+ expect((await get('SELECT COUNT(*) n FROM activity_log')).n).toBe(1);expect((await get('SELECT COUNT(*) n FROM notification_observations')).n).toBe(0);
+});
+test('legacy consumed token replay does not verify address or close, and old actions revoked on reopening',async()=>{
+ const item=await subscribed();const job=await claimEvent(item,await vote(1));let t=actionToken(job.text);
+ await run("UPDATE notification_actions SET used_at=?,choice='si'",[now-20]);
+ expect(await service.respond({token:t,choice:'si'})).toMatchObject({state:'activa',replayed:true,closedByEmail:false});
+ expect((await get('SELECT email_verified_at FROM notification_subscriptions')).email_verified_at).toBeNull();
+ await run("UPDATE incidencias SET estado='solucionada',cierre_origen='admin' WHERE id=1");
+ await run("UPDATE incidencias SET estado='activa' WHERE id=1");
+ expect(await service.respond({token:t,choice:'si'})).toBeNull();
+ expect((await get('SELECT COUNT(*) n FROM notification_actions')).n).toBe(0);
+ expect((await get('SELECT estado,cierre_canal FROM incidencias WHERE id=1')).cierre_canal).toBeNull();
+});
+test('already closed by admin: yes confirms mailbox without changing provenance or activity',async()=>{
+ const item=await subscribed();await run("UPDATE incidencias SET estado='solucionada',cierre_origen='admin' WHERE id=1");
+ const job=await claimClosure(item);await ack(job);const t=actionToken(job.text);
+ expect(await service.respond({token:t,choice:'si'})).toMatchObject({state:'solucionada',closedByEmail:false,replayed:false});
+ expect(await get('SELECT cierre_origen,cierre_canal FROM incidencias WHERE id=1')).toEqual({cierre_origen:'admin',cierre_canal:null});
+ expect(await get('SELECT COUNT(*) n FROM activity_log')).toEqual({n:0});
+ expect((await summary(1)).emailVerified).toBe(true);
+});
+test('a later distinct negative reminder updates observation but not votes; expiry and bad token do not verify',async()=>{
+ const item=await subscribed();const job=await claimEvent(item,await vote(1));const t=actionToken(job.text);await ack(job);
+ expect(await service.respond({token:t+'x',choice:'no'})).toBeNull();expect((await summary(1)).emailVerified).toBe(false);
+ expect(await service.respond({token:t,choice:'no'})).toMatchObject({state:'activa'});
+ const first=now;now+=7*DAY+1;
+ const reminder=await service.claim({kind:'reminder',subscriptionId:item.subscriptionId});expect(reminder).toBeTruthy();
+ expect(await service.respond({token:actionToken(reminder.text),choice:'no'})).toMatchObject({state:'activa'});
+ expect(await get('SELECT COUNT(*) n FROM notification_observations')).toEqual({n:2});
+ expect(await summary(1)).toMatchObject({emailVerifiedAt:first,lastPendingObservedAt:now,closedByEmail:false});
+ expect(await get('SELECT COUNT(*) n FROM reportes_solucion')).toEqual({n:1});
+});
+
+test('email ciphertext replacement revokes all old actions, verified or not',async()=>{
+ const item=await subscribed();const job=await claimEvent(item,await vote(1));const t=actionToken(job.text);
+ await run("UPDATE notification_subscriptions SET email_ciphertext='replacement-fixture' WHERE incidencia_id=1");
+ expect(await service.respond({token:t,choice:'si'})).toBeNull();expect((await summary(1)).emailVerified).toBe(false);
+ expect(await get('SELECT COUNT(*) n FROM notification_actions')).toEqual({n:0});
+ await run("UPDATE notification_subscriptions SET email_verified_at=?,email_ciphertext='second-replacement' WHERE incidencia_id=1",[now]);
+ expect((await summary(1)).emailVerified).toBe(false);
+ expect(await get('SELECT COUNT(*) n FROM notification_actions')).toEqual({n:0});
 });

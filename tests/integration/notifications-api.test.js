@@ -31,7 +31,7 @@ test('alta without or invalid email succeeds; no initial email, public API safe,
  const photoUrl=job.html.match(/<img src="([^"]+)"/)[1];const parsedPhoto=new URL(photoUrl);expect(parsedPhoto.origin).toBe('https://example.invalid');expect(parsedPhoto.pathname).toMatch(/^\/uploads\/[0-9a-f-]+\.jpg$/);expect(parsedPhoto.search).toBe('');expect(parsedPhoto.hash).toBe('');expect((await request(app).get(parsedPhoto.pathname)).status).toBe(200);
  const prefetch=await request(app).get('/notificaciones');expect(prefetch.status).toBe(200);expect(prefetch.headers['referrer-policy']).toBe('no-referrer');expect((await dbAsync.get('SELECT state FROM notification_subscriptions')).state).toBe('active');
  const actionToken=job.text.match(/choice=no&token=([0-9a-f.]+)/)[1];expect((await request(app).get('/comprobar')).headers['referrer-policy']).toBe('no-referrer');expect((await dbAsync.get('SELECT COUNT(*) n FROM notification_observations')).n).toBe(0);
- const negative=await request(app).post('/api/notificaciones/comprobar').send({token:actionToken,choice:'no'});expect(negative.body).toEqual({ok:true,incidenciaId:created.body.id,choice:'no',state:'activa'});expect((await request(app).post('/api/notificaciones/comprobar').send({token:actionToken,choice:'si'})).status).toBe(410);const detail=await request(app).get('/api/incidencias/'+created.body.id);expect(detail.body.ultima_comprobacion_pendiente).toMatch(/^\d{4}-\d{2}-\d{2}T/);expect(detail.body.estado).toBe('activa');
+ const negative=await request(app).post('/api/notificaciones/comprobar').send({token:actionToken,choice:'no'});expect(negative.body).toEqual({ok:true,incidenciaId:created.body.id,choice:'no',state:'activa',closedByEmail:false,replayed:false});expect((await request(app).post('/api/notificaciones/comprobar').send({token:actionToken,choice:'si'})).status).toBe(410);const detail=await request(app).get('/api/incidencias/'+created.body.id);expect(detail.body.ultima_comprobacion_pendiente).toMatch(/^\d{4}-\d{2}-\d{2}T/);expect(detail.body.estado).toBe('activa');
  const cancel=job.text.match(/action=cancelar&token=([0-9a-f.]+)/)[1];expect((await request(app).post('/api/notificaciones/cancelar').send({token:cancel,choice:'stop'})).status).toBe(200);expect((await dbAsync.get('SELECT email_ciphertext FROM notification_subscriptions')).email_ciphertext).toBeTruthy();expect((await request(app).post('/api/notificaciones/cancelar').send({token:cancel,choice:'delete'})).status).toBe(200);expect((await dbAsync.get('SELECT email_ciphertext FROM notification_subscriptions')).email_ciphertext).toBeNull();expect((await request(app).post('/api/notificaciones/cancelar').send({token:cancel,choice:'delete'})).status).toBe(200);
  expect((await request(app).post('/api/notificaciones/confirmar').send({token:cancel})).status).toBe(404);
 });
@@ -69,4 +69,25 @@ test('concurrent neighbor below threshold cannot count a just-inserted author vo
  const replies=await Promise.all([author,neighbor]);expect(replies[0].status).toBe(200);expect([200,409]).toContain(replies[1].status);
  expect((await dbAsync.get('SELECT cierre_origen FROM incidencias WHERE id=?',[id])).cierre_origen).toBe('autor');
  expect((await dbAsync.get('SELECT COUNT(*) n FROM reportes_solucion WHERE incidencia_id=? AND es_autor=1',[id])).n).toBe(1);
+});
+
+test('direct email closure via explicit POST; GET scanner harmless and no owner credential/vote',async()=>{
+ const report=await postReport('direct-close@example.invalid');const id=report.body.id;
+ const sub=await dbAsync.get('SELECT id FROM notification_subscriptions WHERE incidencia_id=?',[id]);const v=await dbAsync.run('INSERT INTO reportes_solucion(incidencia_id,es_autor) VALUES(?,0)',[id]);
+ const job=(await request(internal).post('/internal/notifications/claim').set('Authorization',auth).send({kind:'event',subscriptionId:sub.id,eventId:v.lastID})).body.job;
+ const token=job.text.match(/choice=si&token=([0-9a-f.]+)/)[1];
+ expect((await request(app).get('/comprobar')).status).toBe(200);
+ await request(app).get('/api/notificaciones/comprobar'); // SPA fallback may answer 200, but cannot mutate.
+ expect(await dbAsync.get('SELECT estado,cierre_canal FROM incidencias WHERE id=?',[id])).toEqual({estado:'activa',cierre_canal:null});
+ expect(await dbAsync.get('SELECT email_verified_at FROM notification_subscriptions WHERE id=?',[sub.id])).toEqual({email_verified_at:null});
+ const response=await request(app).post('/api/notificaciones/comprobar').send({token,choice:'si'});
+ expect(response.status).toBe(200);expect(response.body).toEqual({ok:true,incidenciaId:id,choice:'si',state:'solucionada',closedByEmail:true,replayed:false});expect(response.headers['cache-control']).toBe('no-store');
+ expect(await dbAsync.get('SELECT estado,cierre_origen,cierre_canal FROM incidencias WHERE id=?',[id])).toEqual({estado:'solucionada',cierre_origen:null,cierre_canal:'correo'});
+ expect(await dbAsync.get('SELECT COUNT(*) n FROM reportes_solucion WHERE incidencia_id=?',[id])).toEqual({n:1});
+ expect(await dbAsync.get("SELECT COUNT(*) n FROM activity_log WHERE incidencia_id=? AND event_type='incidencia_resuelta_por_correo'",[id])).toEqual({n:1});
+ expect((await request(app).post('/api/notificaciones/comprobar').send({token,choice:'si'})).body.replayed).toBe(true);
+ expect((await request(app).post('/api/notificaciones/comprobar').send({token,choice:'no'})).status).toBe(410);
+ await dbAsync.run("UPDATE incidencias SET estado='activa',fecha_solucion=NULL WHERE id=?",[id]);
+ expect((await request(app).post('/api/notificaciones/comprobar').send({token,choice:'si'})).status).toBe(410);
+ expect((await dbAsync.get("SELECT COUNT(*) n FROM notification_actions WHERE incidencia_id=?",[id])).n).toBe(0);
 });

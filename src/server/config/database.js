@@ -145,6 +145,7 @@ const db = new sqlite3.Database(dbPath, (err) => {
         estado TEXT DEFAULT 'activa',
         fecha_solucion DATETIME,
         cierre_origen TEXT CHECK(cierre_origen IN ('autor','votos','admin')),
+        cierre_canal TEXT CHECK(cierre_canal IN ('correo')),
         fecha_spam DATETIME,
         ip TEXT,
         codigo_unico TEXT,

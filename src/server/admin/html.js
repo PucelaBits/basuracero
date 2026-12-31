@@ -4140,7 +4140,7 @@ function notificationStatusLabel(summary, incidentState) {
   if (!summary.hasEmail) return 'Sin correo';
   if (summary.state === 'active' && summary.active) return incidentState === 'solucionada' ? 'Cierre pendiente' : 'Avisos activos';
   if (['opt-out', 'admin-stop'].includes(summary.stoppedReason)) return 'Avisos cancelados';
-  if (['closed', 'owner-closed'].includes(summary.stoppedReason)) return 'Seguimiento finalizado';
+  if (['closed', 'owner-closed', 'email-closed'].includes(summary.stoppedReason)) return 'Seguimiento finalizado';
   if (summary.stoppedReason === 'not-public') return 'Avisos no activos';
   if (!summary.active && (!summary.stoppedReason || summary.stoppedReason === 'unknown')) return 'Motivo no registrado';
   return summary.active ? 'Avisos activos' : 'Avisos no activos';
@@ -4159,6 +4159,9 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
   return `<section class="subtle-panel" style="margin-bottom:18px"><h2>Avisos por correo</h2>
     <p><strong>${escapeHtml(notificationStatusLabel(summary, incidentState))}</strong> · ${summary.manualConsent ? 'Con permiso adicional' : 'Sin permiso adicional'}</p>
     ${summary.hasEmail ? `<p class="small">Alta: ${notificationDate(summary.createdAt)} · Último envío conocido: ${notificationDate(summary.lastSentAt)}</p>` : ''}
+    ${summary.hasEmail ? `<p class="small"><strong>${summary.emailVerified ? 'Correo verificado' : 'Correo no verificado'}</strong>${summary.emailVerified && summary.emailVerifiedAt != null ? ` · ${notificationDate(summary.emailVerifiedAt)}` : ''}</p>` : ''}
+    ${summary.closedByEmail ? '<p class="small"><strong>Cerrada desde enlace de correo</strong></p>' : ''}
+    ${summary.lastPendingObservedAt != null ? `<p class="small"><strong>Última comprobación: sigue pendiente</strong> ${notificationDate(summary.lastPendingObservedAt)}</p>` : ''}
     ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : '<p class="small">No hay historial registrado.</p>'}
     <p class="small">${escapeHtml(notificationReasonLabels[summary.manualReason] || 'Elegibilidad no registrada')}</p>
     ${summary.hasEmail ? `<div class="stack" style="display:grid;gap:12px">
@@ -6748,6 +6751,7 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
     voto_solucion_recibido: 'Una persona indicó que está solucionada',
     incidencia_resuelta_por_autor: 'La persona creadora la marcó como solucionada',
     incidencia_resuelta_por_votos: 'El sistema la marcó como solucionada por los votos',
+    incidencia_resuelta_por_correo: 'Confirmada por correo',
     aviso_ayuntamiento_enviado: 'Se envió un aviso al Ayuntamiento',
     update_incidencia: 'Actualizó una incidencia',
     set_incidencia_activa: 'Marcó una incidencia como activa',
