@@ -23,7 +23,7 @@ beforeEach(async()=>{
  const migrations=path.join(__dirname,'../../src/server/migrations');
  await exec(fs.readFileSync(path.join(migrations,'20261229_add_notifications.sql'),'utf8'));
  for(const name of fs.readdirSync(migrations).filter(name=>/^202612(?:30|31)_\d+_notification.*\.sql$/.test(name)||/^20270101_notification_municipal_.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
- await exec("CREATE TABLE activity_log(id INTEGER PRIMARY KEY,event_type TEXT,event_group TEXT,actor_type TEXT,incidencia_id INTEGER,created_at DATETIME);CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
+ await exec("CREATE TABLE activity_log(id INTEGER PRIMARY KEY,event_type TEXT,event_group TEXT,actor_type TEXT,incidencia_id INTEGER,created_at DATETIME);CREATE TABLE admin_audit_log(id INTEGER PRIMARY KEY,admin_user_id INTEGER,actor_role TEXT,action TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT,created_at DATETIME);CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
  now=1000000000;const uploadsDir=path.join(dir,'uploads');fs.mkdirSync(uploadsDir);runtimePolicy={...config,uploadsDir,manualEnabled:false};service=createNotificationService({dbPath,config:{...config,uploadsDir},clock:()=>now,readPolicy:async()=>runtimePolicy});
 });
 afterEach(async()=>{await service.close();await new Promise(r=>db.close(r));});
@@ -414,4 +414,39 @@ test('due ordinary reminder on a separate same-recipient subscription has priori
  now+=DAY;expect(await claimMunicipal(municipal)).toBeNull();
  const reminder=await service.claim({kind:'reminder',subscriptionId:base.subscriptionId});expect(reminder).toBeTruthy();await ack(reminder);
  expect(await claimMunicipal(municipal)).toBeTruthy();
+});
+
+
+test('explicit admin email reveal is scoped, audited without address, retained allowed, and fails closed',async()=>{
+ await subscribed({email:'First+test@example.invalid'});
+ await subscribed({id:2,email:'other@example.invalid',ownerCode:'other'});
+ const reveal=(id=1,adminId=1)=>service.adminRevealEmail({incidenceId:id,adminId});
+ expect(await reveal()).toEqual({ok:true,email:'First+test@example.invalid'});
+ expect(await reveal(2)).toEqual({ok:true,email:'other@example.invalid'});
+ expect(await reveal(3)).toBeNull();
+ await expect(reveal(1,2)).rejects.toMatchObject({status:403});
+ await expect(reveal(1,3)).rejects.toMatchObject({status:403});
+ await expect(reveal(1,999)).rejects.toMatchObject({status:403});
+ await expect(reveal('1x')).rejects.toMatchObject({status:400});
+ expect(await get('SELECT COUNT(*) n FROM admin_audit_log')).toEqual({n:2});
+ expect(await get('SELECT admin_user_id,actor_role,action,entity_type,entity_id,before_json,after_json FROM admin_audit_log ORDER BY id LIMIT 1')).toEqual({admin_user_id:1,actor_role:'administrator',action:'view_notification_email',entity_type:'incidencia',entity_id:'1',before_json:null,after_json:null});
+ const before=await get('SELECT * FROM notification_subscriptions WHERE incidencia_id=1');
+ expect(await reveal()).toEqual({ok:true,email:'First+test@example.invalid'});
+ expect(await get('SELECT * FROM notification_subscriptions WHERE incidencia_id=1')).toEqual(before);
+ expect(await get('SELECT COUNT(*) n FROM notification_jobs')).toEqual({n:0});
+ await service.adminStop({incidenceId:1,adminId:1});
+ expect(await reveal()).toEqual({ok:true,email:'First+test@example.invalid'});
+ await service.adminErase({incidenceId:1,adminId:1});
+ expect(await reveal()).toBeNull();
+ await run("UPDATE notification_subscriptions SET email_ciphertext='invalid-ciphertext' WHERE incidencia_id=2");
+ expect(await reveal(2)).toBeNull();
+ expect(await get('SELECT COUNT(*) n FROM admin_audit_log')).toEqual({n:4});
+});
+
+test('email is never returned if privileged access cannot be audited',async()=>{
+ await subscribed();
+ await exec("CREATE TRIGGER reject_view_audit BEFORE INSERT ON admin_audit_log BEGIN SELECT RAISE(ABORT,'fixture audit unavailable'); END;");
+ await expect(service.adminRevealEmail({incidenceId:1,adminId:1})).rejects.toThrow();
+ expect(await get('SELECT COUNT(*) n FROM admin_audit_log')).toEqual({n:0});
+ expect(await get('SELECT COUNT(*) n FROM notification_jobs')).toEqual({n:0});
 });

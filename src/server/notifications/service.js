@@ -269,6 +269,22 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
   async function audit(incidenceId,adminId,action,result,now,batchId=null) {
     await run(`INSERT INTO notification_admin_events(incidencia_id,actor_id,batch_id,action,result,created_at) VALUES(?,?,?,?,?,?)`,[incidenceId,adminId,batchId,action,result,now]);
   }
+  // Explicit privileged reveal; only one address, and audit metadata without the address.
+  async function adminRevealEmail({incidenceId,adminId}={}) {
+    if(!strictId(incidenceId))throw error('INVALID_SELECTION',400);
+    return transaction(async()=>{
+      await requireAdmin(adminId);
+      if(config.key.length!==32)return null;
+      const row=await get("SELECT id,email_ciphertext FROM notification_subscriptions WHERE incidencia_id=? AND state IN ('active','retained') AND email_ciphertext IS NOT NULL",[incidenceId]);
+      if(!row)return null;
+      let email;
+      try{email=normalizeEmail(unseal(row.email_ciphertext,row.id));}catch(_){return null;}
+      if(!email)return null;
+      // Do not return plaintext unless this actor/incident access is recorded.
+      await run("INSERT INTO admin_audit_log(admin_user_id,actor_role,action,entity_type,entity_id,created_at) VALUES(?,'administrator','view_notification_email','incidencia',?,datetime('now','localtime'))",[adminId,String(incidenceId)]);
+      return {ok:true,email};
+    });
+  }
   async function adminStop({incidenceId,adminId}={}) {
     if(!strictId(incidenceId))throw error('INVALID_SELECTION',400);
     return transaction(async()=>{await requireAdmin(adminId);const now=clock();
@@ -576,7 +592,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       return true;
     });
   }
-  return {subscribe,cancel,respond,preview,municipalPreview,municipalConfirm,municipalOwnerConfirm,candidates,claim,ack,enableManualConsent,adminSummary,adminListSummaries,adminStop,adminErase,previewManualBatch,scheduleManualBatch,cleanup:()=>transaction(()=>cleanup(clock())),close:async()=>{await ready;await tail;await new Promise((resolve,reject)=>connection.close(e=>e?reject(e):resolve()));}};
+  return {subscribe,cancel,respond,preview,municipalPreview,municipalConfirm,municipalOwnerConfirm,candidates,claim,ack,enableManualConsent,adminSummary,adminListSummaries,adminRevealEmail,adminStop,adminErase,previewManualBatch,scheduleManualBatch,cleanup:()=>transaction(()=>cleanup(clock())),close:async()=>{await ready;await tail;await new Promise((resolve,reject)=>connection.close(e=>e?reject(e):resolve()));}};
 }
 
 module.exports={ createNotificationService, normalizeEmail, DAY };

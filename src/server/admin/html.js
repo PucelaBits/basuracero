@@ -4167,6 +4167,10 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
     ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : '<p class="small">No hay historial registrado.</p>'}
     <p class="small">${escapeHtml(notificationReasonLabels[summary.manualReason] || 'Elegibilidad no registrada')}</p>
     ${summary.hasEmail ? `<div class="stack" style="display:grid;gap:12px">
+      <form method="post" action="${base}/ver-correo" data-notification-view-email class="stack">
+        <button type="button" class="button-ghost" aria-expanded="false" aria-controls="notification-view-email-result" data-view-email-button>Ver correo</button>
+        <p id="notification-view-email-result" class="small" role="status" aria-live="polite" style="margin:0;min-width:0;overflow-wrap:anywhere;white-space:normal" data-view-email-result></p>
+      </form>
       ${summary.manualEligible ? `<form method="post" action="${base}/manual"><button type="submit">Revisar recordatorio adicional</button></form>` : ''}
       ${summary.active ? actionForm('cancelar','Cancelar avisos','¿Cancelar los avisos sin eliminar el correo?') : ''}
       ${actionForm('eliminar','Eliminar correo','¿Eliminar el correo y el historial de envíos sin borrar la incidencia?')}
@@ -4529,6 +4533,70 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
             };
             return acc;
           }, {}))};
+          const viewEmailForm = document.querySelector('[data-notification-view-email]');
+          const viewEmailButton = viewEmailForm?.querySelector('[data-view-email-button]');
+          const viewEmailResult = viewEmailForm?.querySelector('[data-view-email-result]');
+          if (viewEmailButton && viewEmailResult) {
+            let pending = null;
+            const clearEmail = () => {
+              pending?.abort();
+              pending = null;
+              viewEmailResult.textContent = '';
+              viewEmailButton.disabled = false;
+              viewEmailButton.textContent = 'Ver correo';
+              viewEmailButton.setAttribute('aria-expanded', 'false');
+            };
+            viewEmailForm.addEventListener('submit', event => event.preventDefault());
+            viewEmailButton.addEventListener('click', async () => {
+              if (pending) return;
+              if (viewEmailButton.getAttribute('aria-expanded') === 'true') {
+                clearEmail();
+                return;
+              }
+              const csrf = viewEmailForm.querySelector('input[name="_csrf"]')?.value;
+              if (!csrf) {
+                viewEmailResult.textContent = 'No se ha podido consultar el correo.';
+                return;
+              }
+              const controller = new AbortController();
+              pending = controller;
+              viewEmailButton.disabled = true;
+              viewEmailResult.textContent = 'Consultando…';
+              try {
+                const response = await fetch(viewEmailForm.action, {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  cache: 'no-store',
+                  redirect: 'error',
+                  signal: controller.signal,
+                  headers: {
+                    accept: 'application/json',
+                    'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                    'x-csrf-token': csrf
+                  },
+                  body: new URLSearchParams({ _csrf: csrf }).toString()
+                });
+                if (!response.ok) throw new Error('unavailable');
+                const result = await response.json();
+                if (result?.ok !== true || typeof result.email !== 'string' || !result.email.trim() || result.email.length > 254) throw new Error('unavailable');
+                if (pending !== controller) return;
+                viewEmailResult.textContent = result.email;
+                viewEmailButton.textContent = 'Ocultar correo';
+                viewEmailButton.setAttribute('aria-expanded', 'true');
+              } catch (_) {
+                if (pending === controller) viewEmailResult.textContent = 'No se ha podido consultar el correo.';
+              } finally {
+                if (pending === controller) {
+                  pending = null;
+                  viewEmailButton.disabled = false;
+                }
+              }
+            });
+            window.addEventListener('pagehide', clearEmail);
+            document.addEventListener('visibilitychange', () => {
+              if (document.hidden) clearEmail();
+            });
+          }
           const incidenciaSaveForm = document.querySelector('[data-incidencia-save-form]');
           const incidenciaSaveButton = incidenciaSaveForm?.querySelector('[data-incidencia-save]');
           const incidenciaSaveStatus = incidenciaSaveForm?.querySelector('[data-incidencia-save-status]');

@@ -1040,7 +1040,7 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
     }
   });
 
-  // Private notification routes never return an address or provider payload.
+  // Private notification routes require an administrator; only explicit reveal returns the address.
   const notificationAdminOnly = (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (req.currentAdmin?.role === 'administrator') return next();
@@ -1084,7 +1084,8 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
   // Explicitly reject reads of action URLs rather than falling through to the SPA.
   router.get(['/incidencias/notificaciones/lote/preview', '/incidencias/notificaciones/lote/confirm',
     '/incidencias/:id/notificaciones/manual', '/incidencias/:id/notificaciones/cancelar',
-    '/incidencias/:id/notificaciones/eliminar', '/incidencias/:id/notificaciones/cotejar-y-eliminar'],
+    '/incidencias/:id/notificaciones/eliminar', '/incidencias/:id/notificaciones/cotejar-y-eliminar',
+    '/incidencias/:id/notificaciones/ver-correo'],
   notificationAdminOnly, (_req, res) => res.set('Allow', 'POST').sendStatus(405));
   router.post('/incidencias/notificaciones/lote/preview', notificationAdminOnly, async (req, res) => {
     try { return await renderBatchPreview(req, res, req.body.selectedIds); }
@@ -1103,6 +1104,20 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
   router.post('/incidencias/:id/notificaciones/manual', notificationAdminOnly, async (req, res) => {
     try { return await renderBatchPreview(req, res, req.params.id); }
     catch (_) { return notificationError(req, res, 503); }
+  });
+  router.post('/incidencias/:id/notificaciones/ver-correo', notificationAdminOnly, async (req, res) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    const [incidenceId] = strictNotificationIds(req.params.id) || [];
+    const unavailable = {ok:false,message:'No se ha podido consultar el correo.'};
+    // No address in URLs, initial page, error responses, logs, or derived ETag.
+    const reply = (status, body) => res.status(status).type('application/json').end(JSON.stringify(body));
+    if(!incidenceId)return reply(404,unavailable);
+    try {
+      const result = await getNotificationService().adminRevealEmail({incidenceId,adminId:req.currentAdmin.id});
+      return result?.ok === true ? reply(200,{ok:true,email:result.email}) : reply(404,unavailable);
+    } catch (error) {
+      return reply(error?.status === 403 ? 403 : 503,unavailable);
+    }
   });
   for (const action of ['cancelar','eliminar','cotejar-y-eliminar']) {
     router.post(`/incidencias/:id/notificaciones/${action}`, notificationAdminOnly, async (req, res) => {
