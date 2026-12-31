@@ -161,7 +161,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     return inserted.changes;
   }
 
-  async function subscribe({ incidenceId, email: rawEmail, requester, ownerCode, consentVersion }) {
+  async function subscribe({ incidenceId, email: rawEmail, ownerCode, consentVersion }) {
     const email = normalizeEmail(rawEmail);
     if (!email || !strictId(incidenceId)) return 'failed';
     return transaction(async () => {
@@ -170,17 +170,16 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       const incidence = await get('SELECT estado,codigo_unico FROM incidencias WHERE id=?', [incidenceId]);
       if (!incidence || incidence.estado !== 'activa' || typeof ownerCode !== 'string' || !incidence.codigo_unico || !secureEqual(incidence.codigo_unico, ownerCode)) return 'failed';
       const fingerprint = hmac('email-rate-v1', email.toLowerCase());
-      const requestId = hmac('requester-rate-v1', String(requester || 'unknown'));
       const duplicate = await get('SELECT id FROM notification_subscriptions WHERE incidencia_id=?', [incidenceId]);
       if (duplicate) return 'queued'; // No disclosure about whether this address is already associated.
-      const rates = await get(`SELECT SUM(email_fingerprint=?) email_count, SUM(requester_fingerprint=?) requester_count, COUNT(*) total FROM notification_subscriptions WHERE created_at>?`, [fingerprint, requestId, now - DAY]);
-      // Reject without revealing which address hit a limit. The current report remains published.
-      if (rates.email_count >= 3 || rates.requester_count >= 10 || rates.total >= 200) return 'queued';
+      // Creation already has CAPTCHA/rate checks; each incidence may retain one voluntary contact.
+      // Bound actual delivery attempts at claim time, not consent capture. Keep the legacy
+      // requester column empty for new contacts; its existing retention cleanup remains in place.
       const id = newId();
       const baseline=await get('SELECT COALESCE(MAX(id),0) id FROM reportes_solucion WHERE incidencia_id=?',[incidenceId]);
       const manual=current.manualEnabled&&consentVersion===MANUAL_POLICY;
       await run(`INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,expires_at,reminder_at,baseline_vote_id,policy_version,manual_consented_at,manual_policy_version,manual_cooldown_days) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, Number(incidenceId), seal(email,id), fingerprint, requestId, now, now, null, now + 7*DAY, baseline.id, BASIC_POLICY,manual?now:null,manual?MANUAL_POLICY:null,manual?current.manualCooldownDays:null]);
+        [id, Number(incidenceId), seal(email,id), fingerprint, '', now, now, null, now + 7*DAY, baseline.id, BASIC_POLICY,manual?now:null,manual?MANUAL_POLICY:null,manual?current.manualCooldownDays:null]);
       // Explicit voluntary field on author creation: consent, NOT proof of email ownership.
       // No mail or outbox job is created until an actual notification condition occurs.
       return 'queued';

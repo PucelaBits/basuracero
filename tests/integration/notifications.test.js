@@ -73,6 +73,36 @@ test('concurrent workers claim once; expired/unknown never re-sends and duplicat
 test('one retry for certain nonacceptance; unknown never retries',async()=>{
  const item=await subscribed();const eventId=await vote(1);const first=await claimEvent(item,eventId);await ack(first,'not_accepted');expect(await claimEvent(item,eventId)).toBeNull();now+=300;const second=await claimEvent(item,eventId);expect(second.jobId).toBe(first.jobId);expect(second.claimId).not.toBe(first.claimId);expect(await service.ack({jobId:second.jobId,claimId:first.claimId,outcome:'accepted'})).toBe(false);await ack(second,'unknown');now+=300;expect(await claimEvent(item,eventId)).toBeNull();
 });
+test('all legitimately created reports can subscribe in one day, even over former recipient, requester and global quotas',async()=>{
+ for(let id=5;id<=201;id++)await run("INSERT INTO incidencias(id,estado,codigo_unico) VALUES(?,'activa',?)",[id,`owner-${id}`]);
+ for(let id=1;id<=201;id++)await subscribed({id,email:'many@example.invalid',requester:'same-origin',ownerCode:({1:'owner',2:'other',3:'three',4:'four'})[id]||`owner-${id}`});
+ expect(await get("SELECT COUNT(*) n,COUNT(DISTINCT email_fingerprint) recipients,SUM(requester_fingerprint<>'') origins,SUM(email_verified_at IS NOT NULL) verified FROM notification_subscriptions")).toEqual({n:201,recipients:1,origins:0,verified:0});
+ expect((await service.candidates()).items).toHaveLength(0);expect(await get('SELECT COUNT(*) n FROM notification_jobs')).toEqual({n:0});
+ // A previously stored origin is still cleaned after its original retention window.
+ await run("UPDATE notification_subscriptions SET requester_fingerprint='legacy-fixture' WHERE incidencia_id=1");
+ await service.cleanup();expect((await get('SELECT requester_fingerprint FROM notification_subscriptions WHERE incidencia_id=1')).requester_fingerprint).toBe('legacy-fixture');
+ now+=DAY+1;await service.cleanup();expect((await get('SELECT requester_fingerprint FROM notification_subscriptions WHERE incidencia_id=1')).requester_fingerprint).toBe('');
+ expect(await get('SELECT COUNT(*) n FROM notification_subscriptions')).toEqual({n:201});
+});
+test('concurrent valid deliveries reserve only three per address, wait without losing eligible fourth and preserve opt-out',async()=>{
+ const contacts=await Promise.all([subscribed(),subscribed({id:2,ownerCode:'other'}),subscribed({id:3,ownerCode:'three'}),subscribed({id:4,ownerCode:'four'})]);
+ const events=[];for(let id=1;id<=4;id++)events.push(await vote(id));
+ const other=createNotificationService({dbPath,config,clock:()=>now});try{
+ const claims=await Promise.all(contacts.map((item,i)=>(i%2?service:other).claim({kind:'event',subscriptionId:item.subscriptionId,eventId:events[i]})));
+ expect(claims.filter(Boolean)).toHaveLength(3);
+ const wait=claims.findIndex(x=>!x),pending=contacts[wait];
+ expect(await get("SELECT state FROM notification_jobs WHERE subscription_id=? AND kind='event'",[pending.subscriptionId])).toEqual({state:'pending'});
+ for(const claim of claims.filter(Boolean))await ack(claim);
+ expect(await service.claim({kind:'event',subscriptionId:pending.subscriptionId,eventId:events[wait]})).toBeNull();
+ expect((await service.candidates()).items.some(x=>x.subscriptionId===pending.subscriptionId)).toBe(true);
+ now+=26*3600;
+ const job=await service.claim({kind:'event',subscriptionId:pending.subscriptionId,eventId:events[wait]});expect(job).toBeTruthy();await ack(job);
+ expect(await service.claim({kind:'event',subscriptionId:pending.subscriptionId,eventId:events[wait]})).toBeNull();
+ await service.cancel(token(job.text),'stop');expect(await get('SELECT state FROM notification_subscriptions WHERE id=?',[pending.subscriptionId])).toEqual({state:'retained'});
+ await service.subscribe({incidenceId:wait+1,email:'vecina@example.invalid',ownerCode:['owner','other','three','four'][wait],requester:'test'});
+ expect(await get('SELECT state FROM notification_subscriptions WHERE id=?',[pending.subscriptionId])).toEqual({state:'retained'});
+ }finally{await other.close();}
+});
 test('one address cannot be spammed by many distinct author reports even after cancellations',async()=>{
  const a=await subscribed();const b=await subscribed({id:2,ownerCode:'other'});now+=DAY+1;const c=await subscribed({id:3,ownerCode:'three'});const d=await subscribed({id:4,ownerCode:'four'});
  for(const [item,id] of [[a,1],[b,2],[c,3]]){const job=await claimEvent(item,await vote(id));expect(job).toBeTruthy();await ack(job);await service.cancel(token(job.text));}

@@ -91,3 +91,11 @@ test('direct email closure via explicit POST; GET scanner harmless and no owner 
  expect((await request(app).post('/api/notificaciones/comprobar').send({token,choice:'si'})).status).toBe(410);
  expect((await dbAsync.get("SELECT COUNT(*) n FROM notification_actions WHERE incidencia_id=?",[id])).n).toBe(0);
 });
+
+
+test('all four actual public incident creations persist the same voluntary email, without initial mail or origin fingerprint',async()=>{
+ const email='repeat-author@example.invalid',ids=[];for(let i=0;i<4;i++){const report=await postReport(email);expect(report.status).toBe(200);expect(report.body.notificationStatus).toBe('queued');expect(JSON.stringify(report.body)).not.toContain(email);ids.push(report.body.id);}
+ const contacts=await dbAsync.all(`SELECT incidencia_id,email_ciphertext IS NOT NULL has_email,email_verified_at,requester_fingerprint FROM notification_subscriptions WHERE incidencia_id IN (${ids.map(()=>'?').join(',')}) ORDER BY incidencia_id`,ids);
+ expect(contacts).toEqual(ids.map(incidencia_id=>({incidencia_id,has_email:1,email_verified_at:null,requester_fingerprint:''})));
+ expect((await dbAsync.get(`SELECT COUNT(*) n FROM notification_jobs j JOIN notification_subscriptions s ON s.id=j.subscription_id WHERE s.incidencia_id IN (${ids.map(()=>'?').join(',')})`,ids)).n).toBe(0);
+});
