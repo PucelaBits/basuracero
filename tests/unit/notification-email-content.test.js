@@ -33,3 +33,15 @@ test('manual reminder uses real incident age and identical privacy-safe actions/
  expect(mail.subject).toBe('María, ¿sigue pendiente tu aviso en Calle de Santiago?');expect(mail.text).toContain('Han pasado 67 días');expect(mail.html).toContain('Han pasado 67 días');
  expect(mail.text).not.toContain('Han pasado 7 días');expect(mail.html).toContain('Cancela las notificaciones aquí.');expect(mail.html).toContain('src="https://example.invalid/uploads/foto-ejemplo.png"');expect(mail.text).not.toMatch(/123|99999|private@example/);
 });
+
+
+test('municipal-only reminder and low-emphasis existing-email CTA use scoped same-origin links, no false delivery claim',()=>{
+ const scoped={...links,municipal:'https://example.invalid/avisar#token='+ 'a'.repeat(32)+'.'+'b'.repeat(64)};
+ const args={context:context(),links:scoped,config,municipalNotify:true,recipientName:'Ayuntamiento de ejemplo'};
+ const m=notificationEmail({kind:'municipal',...args});
+ expect(m.subject).toBe('María, ¿has enviado tu aviso en Calle de Santiago?');expect(m.text).toContain('Si aún no lo has comunicado');expect(m.text).toContain('Ayuntamiento de ejemplo');expect(m.text).toContain('&choice=now');expect(m.text).toContain('&choice=done');expect(m.text).not.toContain('Sí, ya se solucionó');expect(m.html).not.toContain('/comprobar');expect(m.html).toContain('Ya he avisado');expect(m.html).toContain('Cancela las notificaciones aquí.');expect(m.text).not.toMatch(/123|99999|private@example/);
+ const regular=notificationEmail({kind:'event',...args});expect(regular.html).toContain('Sí, ya se solucionó');expect(regular.html).toContain('Avisar ahora');expect(regular.text).toContain('¿Has enviado el aviso?');
+ for(const a of [{...args,municipalNotify:false},{...args,links:{...scoped,municipal:'https://evil.invalid/avisar#token='+ 'a'.repeat(32)+'.'+'b'.repeat(64)}}]){const mail=notificationEmail({kind:'reminder',...a});expect(mail.text).not.toContain('Avisar ahora');expect(mail.html).not.toContain('evil.invalid');}
+ expect(notificationEmail({kind:'closure',...args}).text).not.toContain('Avisar ahora');expect(()=>notificationEmail({kind:'municipal',...args,municipalNotify:false})).toThrow('Municipal notification missing safe action');
+ const escaped=notificationEmail({kind:'municipal',...args,recipientName:'<script>fake</script>'});expect(escaped.html).not.toContain('<script>');
+});

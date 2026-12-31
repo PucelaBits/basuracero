@@ -87,6 +87,7 @@ def tick(api, transport=send):
     cursor = ''
     delivered = 0
     manual_ids = []
+    municipal_ids = []
     completed_pages = False
     # Bounded page work. Completed reminders/observations are not polled for as long as the incident exists.
     for _ in range(128):
@@ -97,7 +98,8 @@ def tick(api, transport=send):
             if item.get('ownerClosed'):
                 continue
             jobs = item.get('jobs', {})
-            if item.get('manualEligible') is True and jobs.get('manual') == 'pending':
+            municipal = item.get('state') == 'activa' and item.get('municipalEligible') is True and jobs.get('municipal') in (None, 'pending')
+            if item.get('manualEligible') is True and jobs.get('manual') == 'pending' and not municipal:
                 manual_ids.append((item.get('manualOrder', 250), item['subscriptionId']))
             if item.get('state') == 'solucionada':
                 if jobs.get('closure') in (None, 'pending') and deliver(api, {'subscriptionId': item['subscriptionId'], 'kind': 'closure'}, transport):
@@ -108,9 +110,14 @@ def tick(api, transport=send):
                 if deliver(api, {'subscriptionId': item['subscriptionId'], 'kind': 'event', 'eventId': item.get('firstNeighborVoteId')}, transport):
                     delivered += 1
                     continue
+                # An optional municipal message must not compete with an eligible event.
+                municipal = False
             if item.get('state') == 'activa' and item.get('reminderAt', float('inf')) <= result['now'] and jobs.get('reminder') in (None, 'pending'):
                 if deliver(api, {'subscriptionId': item['subscriptionId'], 'kind': 'reminder'}, transport):
                     delivered += 1
+                municipal = False
+            if municipal:
+                municipal_ids.append(item['subscriptionId'])
         next_cursor = result.get('nextCursor')
         if not next_cursor:
             completed_pages = True
@@ -121,6 +128,11 @@ def tick(api, transport=send):
     # The API determines FIFO and quotas; automatic notices on all pages precede manual work.
     if not completed_pages:
         return
+    for sub_id in dict.fromkeys(municipal_ids):
+        if delivered >= 20:
+            return
+        if deliver(api, {'subscriptionId': sub_id, 'kind': 'municipal'}, transport):
+            delivered += 1
     for _, sub_id in sorted(set(manual_ids)):
         if delivered >= 20:
             return

@@ -2,6 +2,7 @@
 // n8n Code node: Run Once for All Items. Input is all pages from /candidates.
 // This file is a neutral offline example, not connected to a workflow.
 const automatic = [];
+const municipal = [];
 const manual = [];
 for (const [i,input] of $input.all().entries()) {
   const {items,now}=input.json;
@@ -14,7 +15,9 @@ for (const [i,input] of $input.all().entries()) {
     else if(row.state==='activa'&&row.firstNeighborVoteId&&(!jobs.event||jobs.event==='pending'))kind='event';
     else if(row.state==='activa'&&row.reminderAt<=now&&(!jobs.reminder||jobs.reminder==='pending'))kind='reminder';
     if(kind)automatic.push({json:{subscriptionId:row.subscriptionId,kind,eventId:kind==='event'?row.firstNeighborVoteId:null},pairedItem:{item:i}});
-    if(row.state==='activa'&&row.manualEligible===true&&jobs.manual==='pending')manual.push({order:Number.isInteger(row.manualOrder)?row.manualOrder:250,item:{json:{subscriptionId:row.subscriptionId,kind:'manual',eventId:null},pairedItem:{item:i}}});
+    const city=!kind&&row.state==='activa'&&row.municipalEligible===true&&(!jobs.municipal||jobs.municipal==='pending');
+    if(city)municipal.push({json:{subscriptionId:row.subscriptionId,kind:'municipal',eventId:null},pairedItem:{item:i}});
+    if(!city&&row.state==='activa'&&row.manualEligible===true&&jobs.manual==='pending')manual.push({order:Number.isInteger(row.manualOrder)?row.manualOrder:250,item:{json:{subscriptionId:row.subscriptionId,kind:'manual',eventId:null},pairedItem:{item:i}}});
   }
 }
-return automatic.concat(manual.sort((a,b)=>a.order-b.order).map(x=>x.item));
+return automatic.concat(municipal,manual.sort((a,b)=>a.order-b.order).map(x=>x.item));

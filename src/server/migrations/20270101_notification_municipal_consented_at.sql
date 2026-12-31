@@ -1,0 +1,1 @@
+ALTER TABLE notification_subscriptions ADD COLUMN municipal_consented_at INTEGER;

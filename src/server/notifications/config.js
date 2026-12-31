@@ -10,6 +10,7 @@ const NOTIFICATION_SETTING_SPECS = Object.freeze({
   NOTIFICATIONS_PRIVACY_CONTACT: { defaultValue: '', maxLength: 254, type: 'optionalEmail' },
   NOTIFICATIONS_PRIVACY_PROVIDER: { defaultValue: '', maxLength: 300 },
   NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO: { defaultValue: '', maxLength: 1000 },
+  NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED: { defaultValue: 'false', type: 'boolean' },
   NOTIFICATIONS_MANUAL_ENABLED: { defaultValue: 'false', type: 'boolean' },
   NOTIFICATIONS_MANUAL_COOLDOWN_DAYS: { defaultValue: '30', type: 'integer', min: 30, max: 365 },
   NOTIFICATIONS_MANUAL_DAILY_LIMIT: { defaultValue: '10', type: 'integer', min: 1, max: 10 },
@@ -18,6 +19,7 @@ const NOTIFICATION_SETTING_SPECS = Object.freeze({
 });
 const NOTIFICATION_SETTING_KEYS = Object.freeze(Object.keys(NOTIFICATION_SETTING_SPECS));
 const MANUAL_POLICY_VERSION = 'v5-manual-extra';
+const MUNICIPAL_POLICY_VERSION = 'v6-municipal-24h';
 const POLICY_VERSION = 'v4-7d-incidence-lifetime-3-public-context';
 const SETTINGS_SEED_MARKER = '_NOTIFICATIONS_SETTINGS_SEEDED_V1';
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
@@ -81,15 +83,20 @@ function readNotificationConfig(env = process.env, settings = {}) {
   const manualQueueLimit = Number(safe('NOTIFICATIONS_MANUAL_QUEUE_LIMIT'));
   const manualSettingsValid = ['NOTIFICATIONS_MANUAL_COOLDOWN_DAYS','NOTIFICATIONS_MANUAL_DAILY_LIMIT','NOTIFICATIONS_MANUAL_BATCH_LIMIT','NOTIFICATIONS_MANUAL_QUEUE_LIMIT'].every(valid) && manualBatchLimit <= manualQueueLimit;
   const manualEnabled = enabled && manualRequested && manualSettingsValid;
+  const whatsappSetting=(key,fallback='')=>String(own(settings,key)?settings[key]:env['VITE_'+key]??fallback).trim();
+  const municipalChannelEnabled=whatsappSetting('WHATSAPP_SHARE_ENABLED','false')==='true'&&/^[1-9][0-9]{6,14}$/.test(whatsappSetting('WHATSAPP_SHARE_PHONE').replace(/^\+/, ''));
+  const recipientName=whatsappSetting('WHATSAPP_SHARE_RECIPIENT_NAME','Ayuntamiento').replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,100)||'Ayuntamiento';
+  const municipalRequested=raw('NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED')==='true';
+  const municipalEnabled=enabled&&municipalRequested&&municipalChannelEnabled;
   return { enabled, requested, infraReady, privacyReady, controller, contact, provider, additionalInfo, workerToken, key, baseURL, port, appName, primaryColor, uploadsDir, includePublicPhoto,
     manualRequested, manualEnabled, manualSettingsValid, manualCooldownDays, manualDailyLimit, manualBatchLimit, manualQueueLimit,
-    policyVersion: POLICY_VERSION, manualPolicyVersion: MANUAL_POLICY_VERSION };
+    policyVersion: POLICY_VERSION, manualPolicyVersion: MANUAL_POLICY_VERSION, municipalEnabled,municipalRequested,municipalChannelEnabled,recipientName };
 }
 
 // `all` must be the caller's connection (inside the notification transaction for claims/subscribe).
 // Never query, persist or use technical credentials from app_settings.
 async function readNotificationPolicyFromDb(all, env = process.env) {
-  const keys = [...NOTIFICATION_SETTING_KEYS, 'APP_NAME', 'APP_PRIMARY_COLOR'];
+  const keys = [...NOTIFICATION_SETTING_KEYS, 'APP_NAME', 'APP_PRIMARY_COLOR','WHATSAPP_SHARE_ENABLED','WHATSAPP_SHARE_PHONE','WHATSAPP_SHARE_RECIPIENT_NAME'];
   const rows = await all(`SELECT key,value FROM app_settings WHERE key IN (${keys.map(()=>'?').join(',')})`, keys);
   const settings = Object.fromEntries(rows.filter(row => keys.includes(row.key)).map(row => [row.key,row.value]));
   return readNotificationConfig(env, settings);
@@ -102,7 +109,9 @@ function publicNotificationSettings(config = readNotificationConfig()) {
     NOTIFICATIONS_PRIVACY_PROVIDER: config.enabled ? config.provider : '',
     NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO: config.enabled ? config.additionalInfo : '',
     NOTIFICATIONS_MANUAL_ENABLED: config.enabled && config.manualEnabled ? 'true' : 'false',
-    NOTIFICATIONS_MANUAL_CONSENT_VERSION: config.enabled && config.manualEnabled ? MANUAL_POLICY_VERSION : ''
+    NOTIFICATIONS_MANUAL_CONSENT_VERSION: config.enabled && config.manualEnabled ? MANUAL_POLICY_VERSION : '',
+    NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED: config.enabled&&config.municipalEnabled?'true':'false',
+    NOTIFICATIONS_MUNICIPAL_CONSENT_VERSION: config.enabled&&config.municipalEnabled?MUNICIPAL_POLICY_VERSION:''
   };
 }
 function secureEqual(a, b) {
@@ -111,4 +120,4 @@ function secureEqual(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 module.exports = { readNotificationConfig, readNotificationPolicyFromDb, publicNotificationSettings, secureEqual, notificationSettingValue,
-  isValidNotificationSetting, NOTIFICATION_SETTING_KEYS, NOTIFICATION_SETTING_SPECS, SETTINGS_SEED_MARKER, MANUAL_POLICY_VERSION };
+  isValidNotificationSetting, NOTIFICATION_SETTING_KEYS, NOTIFICATION_SETTING_SPECS, SETTINGS_SEED_MARKER, MANUAL_POLICY_VERSION, MUNICIPAL_POLICY_VERSION };

@@ -19,10 +19,10 @@ async function subscribed({id=1,email='vecina@example.invalid',ownerCode='owner'
 }
 beforeEach(async()=>{
  dir=fs.mkdtempSync(path.join(os.tmpdir(),'bc-notification-test-'));dbPath=path.join(dir,'test.sqlite');db=new sqlite3.Database(dbPath);
- await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,fecha_solucion DATETIME,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
+ await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,fecha_solucion DATETIME,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE external_report_events(id INTEGER PRIMARY KEY,incidencia_id INTEGER,channel TEXT);CREATE TABLE external_report_imports(id INTEGER PRIMARY KEY,incidencia_id INTEGER,channel TEXT,total INTEGER);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
  const migrations=path.join(__dirname,'../../src/server/migrations');
  await exec(fs.readFileSync(path.join(migrations,'20261229_add_notifications.sql'),'utf8'));
- for(const name of fs.readdirSync(migrations).filter(name=>/^202612(?:30|31)_\d+_notification.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
+ for(const name of fs.readdirSync(migrations).filter(name=>/^202612(?:30|31)_\d+_notification.*\.sql$/.test(name)||/^20270101_notification_municipal_.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
  await exec("CREATE TABLE activity_log(id INTEGER PRIMARY KEY,event_type TEXT,event_group TEXT,actor_type TEXT,incidencia_id INTEGER,created_at DATETIME);CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
  now=1000000000;const uploadsDir=path.join(dir,'uploads');fs.mkdirSync(uploadsDir);runtimePolicy={...config,uploadsDir,manualEnabled:false};service=createNotificationService({dbPath,config:{...config,uploadsDir},clock:()=>now,readPolicy:async()=>runtimePolicy});
 });
@@ -305,4 +305,113 @@ test('email ciphertext replacement revokes all old actions, verified or not',asy
  await run("UPDATE notification_subscriptions SET email_verified_at=?,email_ciphertext='second-replacement' WHERE incidencia_id=1",[now]);
  expect((await summary(1)).emailVerified).toBe(false);
  expect(await get('SELECT COUNT(*) n FROM notification_actions')).toEqual({n:0});
+});
+
+const MUNICIPAL='v6-municipal-24h';
+const municipalToken=text=>text.match(/\/avisar#token=([0-9a-f.]+)/)[1];
+async function municipalSubscribe(id=1,ownerCode='owner',email='municipal@example.invalid'){
+ runtimePolicy={...runtimePolicy,municipalEnabled:true,municipalChannelEnabled:true,recipientName:'Organismo ficticio'};
+ expect(await service.subscribe({incidenceId:id,ownerCode,email,municipalConsentVersion:MUNICIPAL})).toBe('queued');
+ return {subscriptionId:(await get('SELECT id FROM notification_subscriptions WHERE incidencia_id=?',[id])).id};
+}
+const claimMunicipal=item=>service.claim({kind:'municipal',subscriptionId:item.subscriptionId});
+test('new explicit municipal consent due exactly one day, previews read-only, scoped mailbox ack idempotent',async()=>{
+ const item=await municipalSubscribe();expect(await get('SELECT municipal_consented_at,municipal_due_at FROM notification_subscriptions')).toEqual({municipal_consented_at:now,municipal_due_at:now+DAY});
+ expect((await service.candidates()).items).toHaveLength(0);now+=DAY-1;
+ expect(await claimMunicipal(item)).toBeNull();now++;
+ expect((await service.candidates()).items[0].municipalEligible).toBe(true);
+ const job=await claimMunicipal(item);expect(job.kind).toBe('municipal');
+ const token=municipalToken(job.text);
+ const photo=await service.municipalPreview({token});
+ expect(photo).toEqual({ok:true,incidenciaId:1,photo:null,street:'',type:'Basura u objetos abandonados',acknowledged:false,recipientName:'Organismo ficticio'});
+ expect((await get('SELECT email_verified_at FROM notification_subscriptions')).email_verified_at).toBeNull();
+ expect(await service.preview({token})).toBeNull();expect(await service.respond({token,choice:'si'})).toBeNull();
+ expect(await service.municipalConfirm({token:token+'x'})).toBeNull();
+ const first=now;expect(await service.municipalConfirm({token})).toMatchObject({acknowledged:true,replayed:false});
+ now++;expect(await service.municipalConfirm({token})).toMatchObject({acknowledged:true,replayed:true});
+ expect(await get('SELECT confirmed_at,source FROM notification_municipal_acknowledgments')).toEqual({confirmed_at:first,source:'mailbox'});
+ expect((await summary(1))).toMatchObject({municipalConfirmedAt:first,municipalConfirmedSource:'email_link',municipalConsent:true,emailVerifiedAt:first});
+ expect((await get('SELECT estado FROM incidencias')).estado).toBe('activa');
+ expect(await get('SELECT COUNT(*) n FROM reportes_solucion')).toEqual({n:0});
+ expect(await get('SELECT COUNT(*) n FROM external_report_events')).toEqual({n:0});
+ expect(await get('SELECT COUNT(*) n FROM notification_observations')).toEqual({n:0});
+ await ack(job);expect(await claimMunicipal(item)).toBeNull();
+ expect(await service.cancel(tokenForCancel(job),'stop')).toBe(true);expect(await service.municipalPreview({token})).toBeNull();
+});
+function tokenForCancel(job){return job.text.match(/action=cancelar&token=([0-9a-f.]+)/)[1]}
+test('previous existing consent or disabled WhatsApp cannot silently opt in',async()=>{
+ runtimePolicy={...runtimePolicy,municipalEnabled:true};const old=await subscribed();
+ expect(await get('SELECT municipal_consented_at FROM notification_subscriptions')).toEqual({municipal_consented_at:null});
+ now+=DAY;expect(await claimMunicipal(old)).toBeNull();
+ expect(readNotificationConfig({...env,NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED:'true'}).municipalEnabled).toBe(false);
+ expect(readNotificationConfig({...env,NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED:'true',VITE_WHATSAPP_SHARE_ENABLED:'true',VITE_WHATSAPP_SHARE_PHONE:'123456789'}).municipalEnabled).toBe(true);
+});
+test('external opening or positive historical count suppress municipal; zero historical does not; scoped override expiry fails closed',async()=>{
+ const a=await municipalSubscribe();const b=await municipalSubscribe(2,'other','two@example.invalid');const c=await municipalSubscribe(3,'three','three@example.invalid');const d=await municipalSubscribe(4,'four','four@example.invalid');
+ await run("INSERT INTO external_report_events(incidencia_id,channel) VALUES(1,'whatsapp')");
+ await run("INSERT INTO external_report_imports(incidencia_id,channel,total) VALUES(2,'other-channel',1),(3,'whatsapp',0),(4,'whatsapp',2)");
+ now+=DAY;
+ expect(await claimMunicipal(a)).toBeNull();expect(await claimMunicipal(b)).toBeNull();expect(await claimMunicipal(d)).toBeNull();
+ const job=await claimMunicipal(c);expect(job).toBeTruthy();await ack(job);
+ await run('UPDATE notification_subscriptions SET municipal_test_override_until=? WHERE incidencia_id=1',[now+2*DAY]);expect(await claimMunicipal(a)).toBeNull();
+ await run('UPDATE notification_subscriptions SET municipal_test_override_until=? WHERE incidencia_id=2',[now-1]);expect(await claimMunicipal(b)).toBeNull();
+ await run('UPDATE notification_subscriptions SET municipal_test_override_until=? WHERE incidencia_id=4',[now+60]);expect(await claimMunicipal(d)).toBeTruthy();
+});
+test('owner acknowledgement needs matching local code, does not verify address and stops pending municipal',async()=>{
+ const item=await municipalSubscribe();
+ expect(await service.municipalOwnerConfirm({incidenciaId:1,codigoUnico:'bad'})).toBeNull();
+ expect(await service.municipalOwnerConfirm({incidenciaId:1,codigoUnico:'owner'})).toMatchObject({acknowledged:true,replayed:false});
+ expect(await service.municipalOwnerConfirm({incidenciaId:1,codigoUnico:'owner'})).toMatchObject({acknowledged:true,replayed:true});
+ expect((await summary(1))).toMatchObject({municipalConfirmedSource:'owner_local',emailVerified:false});
+ now+=DAY;expect(await claimMunicipal(item)).toBeNull();
+});
+test('earlier normal event includes municipal CTA only once, standalone is suppressed; resolution preview no writes and remains after response',async()=>{
+ const item=await municipalSubscribe();let job=await claimEvent(item,await vote(1));
+ expect(job.kind).toBe('event');const municipal=municipalToken(job.text),resolution=actionToken(job.text);
+ expect(await service.preview({token:resolution})).toMatchObject({state:'activa',usedChoice:null,closedByEmail:false});
+ expect((await summary(1)).emailVerified).toBe(false);expect(await service.municipalPreview({token:municipal})).toMatchObject({acknowledged:false});
+ await service.respond({token:resolution,choice:'no'});expect(await service.preview({token:resolution})).toMatchObject({usedChoice:'no',state:'activa'});
+ await ack(job);now+=DAY;expect(await claimMunicipal(item)).toBeNull();
+ expect(await service.municipalConfirm({token:municipal})).toMatchObject({acknowledged:true});
+ now+=7*DAY;expect(await service.municipalPreview({token:municipal})).toBeNull();expect(await service.preview({token:resolution})).toBeNull();
+});
+test('normal first and 7-day reminders have priority over municipal; budget reserve preserved',async()=>{
+ const item=await municipalSubscribe();now+=7*DAY;
+ expect(await claimMunicipal(item)).toBeNull();
+ const reminder=await service.claim({kind:'reminder',subscriptionId:item.subscriptionId});expect(reminder).toBeTruthy();expect(reminder.text).toContain('/avisar#token=');await ack(reminder);
+ expect(await claimMunicipal(item)).toBeNull();
+ const two=await municipalSubscribe(2,'other','two@example.invalid');await vote(2);now+=DAY;
+ expect(await claimMunicipal(two)).toBeNull();
+});
+test('municipal reserve blocks third claim per address and deferred job survives until budget frees',async()=>{
+ runtimePolicy={...runtimePolicy,municipalEnabled:true,municipalChannelEnabled:true,recipientName:'Test'};
+ const a=await subscribed();const b=await subscribed({id:2,ownerCode:'other'});const c=await municipalSubscribe(3,'three','vecina@example.invalid');
+ for(const [item,id] of [[a,1],[b,2]]){const job=await claimEvent(item,await vote(id));expect(job).toBeTruthy();await ack(job);}
+ now+=DAY;expect(await claimMunicipal(c)).toBeNull();expect((await service.candidates()).items.some(x=>x.subscriptionId===c.subscriptionId)).toBe(true);
+ now+=26*3600;const deferred=await claimMunicipal(c);expect(deferred).toBeTruthy();await ack(deferred);
+ expect(await claimMunicipal(c)).toBeNull();
+});
+test('opt-out/expiry/email replacement revoke municipal token, no verification or stale consent',async()=>{
+ const a=await municipalSubscribe();const b=await municipalSubscribe(2,'other','two@example.invalid');const c=await municipalSubscribe(3,'three','three@example.invalid');now+=DAY;
+ const ja=await claimMunicipal(a),jb=await claimMunicipal(b),jc=await claimMunicipal(c);
+ await service.cancel(tokenForCancel(ja),'stop');expect(await service.municipalConfirm({token:municipalToken(ja.text)})).toBeNull();
+ await run("UPDATE notification_subscriptions SET email_ciphertext='replacement-fixture' WHERE incidencia_id=2");
+ expect(await service.municipalConfirm({token:municipalToken(jb.text)})).toBeNull();
+ expect(await get('SELECT municipal_consented_at,municipal_due_at,municipal_cta_job_id FROM notification_subscriptions WHERE incidencia_id=2')).toEqual({municipal_consented_at:null,municipal_due_at:null,municipal_cta_job_id:null});
+ now+=7*DAY+1;expect(await service.municipalConfirm({token:municipalToken(jc.text)})).toBeNull();
+ expect((await get('SELECT COUNT(*) n FROM notification_municipal_acknowledgments')).n).toBe(0);
+ expect((await get('SELECT COUNT(*) n FROM notification_subscriptions WHERE email_verified_at IS NOT NULL')).n).toBe(0);
+});
+test('direct municipal claim cannot compete with another ordinary eligible contact of the same recipient',async()=>{
+ const base=await subscribed();const municipal=await municipalSubscribe(2,'other','vecina@example.invalid');const other=await municipalSubscribe(3,'three','independent@example.invalid');
+ const v=await vote(1);now+=DAY;expect(await claimMunicipal(municipal)).toBeNull();
+ const independent=await claimMunicipal(other);expect(independent).toBeTruthy();await ack(independent);
+ const first=await claimEvent(base,v);expect(first).toBeTruthy();expect(await claimMunicipal(municipal)).toBeNull();await ack(first);
+ const allowed=await claimMunicipal(municipal);expect(allowed).toBeTruthy();await ack(allowed);
+});
+test('due ordinary reminder on a separate same-recipient subscription has priority',async()=>{
+ const base=await subscribed();now+=6*DAY;const municipal=await municipalSubscribe(2,'other','vecina@example.invalid');
+ now+=DAY;expect(await claimMunicipal(municipal)).toBeNull();
+ const reminder=await service.claim({kind:'reminder',subscriptionId:base.subscriptionId});expect(reminder).toBeTruthy();await ack(reminder);
+ expect(await claimMunicipal(municipal)).toBeTruthy();
 });

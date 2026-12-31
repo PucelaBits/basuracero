@@ -4151,7 +4151,7 @@ function notificationDate(value) {
 }
 function renderNotificationDetail(summary, incidenceId, incidentState) {
   if (!summary) return '';
-  const kindLabels = { event: 'Primer aviso', reminder: 'Recordatorio', closure: 'Cierre', manual: 'Recordatorio adicional' };
+  const kindLabels = { event: 'Primer aviso', reminder: 'Recordatorio', closure: 'Cierre', manual: 'Recordatorio adicional', municipal: 'Recordatorio de aviso al organismo' };
   const stateLabels = { pending: 'Programado', claimed: 'En proceso', sent: 'Aceptado por el servicio', unknown: 'No confirmado', skipped: 'Omitido', failed: 'No aceptado' };
   const history = (summary.history || []).filter(job => kindLabels[job.kind]);
   const base = `/admin/incidencias/${incidenceId}/notificaciones`;
@@ -4162,6 +4162,8 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
     ${summary.hasEmail ? `<p class="small"><strong>${summary.emailVerified ? 'Correo verificado' : 'Correo no verificado'}</strong>${summary.emailVerified && summary.emailVerifiedAt != null ? ` · ${notificationDate(summary.emailVerifiedAt)}` : ''}</p>` : ''}
     ${summary.closedByEmail ? '<p class="small"><strong>Cerrada desde enlace de correo</strong></p>' : ''}
     ${summary.lastPendingObservedAt != null ? `<p class="small"><strong>Última comprobación: sigue pendiente</strong> ${notificationDate(summary.lastPendingObservedAt)}</p>` : ''}
+    ${summary.municipalConfirmedAt != null ? `<p class="small"><strong>Confirmó haber avisado al organismo</strong> · ${notificationDate(summary.municipalConfirmedAt)} (${summary.municipalConfirmedSource === 'email_link' ? 'desde el correo' : 'desde su aviso'}). No acredita recepción.</p>` : ''}
+    ${summary.hasEmail && summary.municipalConsent ? '<p class="small">Con permiso para recordar que avise al organismo.</p>' : ''}
     ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : '<p class="small">No hay historial registrado.</p>'}
     <p class="small">${escapeHtml(notificationReasonLabels[summary.manualReason] || 'Elegibilidad no registrada')}</p>
     ${summary.hasEmail ? `<div class="stack" style="display:grid;gap:12px">
@@ -5825,6 +5827,8 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken, notific
             <div class="settings-fields">
               ${selectField('NOTIFICATIONS_ENABLED','Avisos por correo',[['false','Pausados'],['true','Activados']])}
               ${selectField('NOTIFICATIONS_INCLUDE_PUBLIC_PHOTO','Incluir foto pública en el aviso',[['false','No'],['true','Sí']])}
+              ${selectField('NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED','Recordar que se avise al organismo (24 h)',[['false','No'],['true','Sí']])}
+              <p class="small field-wide">Solo si el canal de avisos al organismo está configurado, la incidencia sigue abierta, no consta ningún aviso iniciado y la persona ha dado permiso al facilitar su correo.</p>
               ${field('NOTIFICATIONS_PRIVACY_CONTROLLER','Responsable del tratamiento',{maxLength:300,required:false})}
               ${field('NOTIFICATIONS_PRIVACY_CONTACT','Correo de contacto para privacidad',{type:'email',maxLength:254,required:false})}
               ${field('NOTIFICATIONS_PRIVACY_PROVIDER','Tipo de servicio de correo (información pública)',{maxLength:300,required:false,wide:true})}
@@ -6752,7 +6756,8 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
     incidencia_resuelta_por_autor: 'La persona creadora la marcó como solucionada',
     incidencia_resuelta_por_votos: 'El sistema la marcó como solucionada por los votos',
     incidencia_resuelta_por_correo: 'Confirmada por correo',
-    aviso_ayuntamiento_enviado: 'Se envió un aviso al Ayuntamiento',
+    aviso_ayuntamiento_enviado: 'Se abrió el aviso al organismo responsable',
+    aviso_organismo_confirmado: 'Confirmó haber avisado al organismo',
     update_incidencia: 'Actualizó una incidencia',
     set_incidencia_activa: 'Marcó una incidencia como activa',
     set_incidencia_solucionada: 'Marcó una incidencia como solucionada',

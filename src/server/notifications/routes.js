@@ -2,7 +2,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const db = require('../config/database');
 const { getCachedAppSettings } = require('../admin/settings');
-const { readNotificationConfig, readNotificationPolicyFromDb, secureEqual, MANUAL_POLICY_VERSION, NOTIFICATION_SETTING_KEYS } = require('./config');
+const { readNotificationConfig, readNotificationPolicyFromDb, secureEqual, MANUAL_POLICY_VERSION, MUNICIPAL_POLICY_VERSION, NOTIFICATION_SETTING_KEYS } = require('./config');
 const { createNotificationService } = require('./service');
 let singleton;
 let listener;
@@ -11,7 +11,7 @@ let maintenanceTimer;
 // Direct createApp()/createInternalApp() fixtures can exercise the contract without a socket here.
 let runtimeState = 'not-started';
 function withRuntimeReadiness(config) {
-  if (runtimeState === 'failed' || runtimeState === 'unavailable') return { ...config, enabled:false, manualEnabled:false };
+  if (runtimeState === 'failed' || runtimeState === 'unavailable') return { ...config, enabled:false, manualEnabled:false,municipalEnabled:false };
   return config;
 }
 function getNotificationRuntimeConfig(settings = getCachedAppSettings()) {
@@ -33,7 +33,7 @@ function notificationRuntimeStatus(settings = getCachedAppSettings()) {
 function getNotificationService() {
   if (!singleton) {
     // Snapshot technical credentials for the lifetime of the service. Changes to infra require restart.
-    const envKeys=[...NOTIFICATION_SETTING_KEYS,'NOTIFICATIONS_SECRET','NOTIFICATIONS_WORKER_TOKEN','NOTIFICATIONS_PUBLIC_BASE_URL','NOTIFICATIONS_INTERNAL_PORT','PORT','UPLOADS_DIR','APP_NAME','VITE_APP_NAME','APP_PRIMARY_COLOR'];
+    const envKeys=[...NOTIFICATION_SETTING_KEYS,'NOTIFICATIONS_SECRET','NOTIFICATIONS_WORKER_TOKEN','NOTIFICATIONS_PUBLIC_BASE_URL','NOTIFICATIONS_INTERNAL_PORT','PORT','UPLOADS_DIR','APP_NAME','VITE_APP_NAME','APP_PRIMARY_COLOR','VITE_WHATSAPP_SHARE_ENABLED','VITE_WHATSAPP_SHARE_PHONE','VITE_WHATSAPP_SHARE_RECIPIENT_NAME'];
     const env=Object.fromEntries(envKeys.filter(key=>Object.prototype.hasOwnProperty.call(process.env,key)).map(key=>[key,process.env[key]]));
     const config = readNotificationConfig(env, getCachedAppSettings());
     singleton = createNotificationService({ dbPath: db.dbPath, config,
@@ -41,19 +41,33 @@ function getNotificationService() {
   }
   return singleton;
 }
-async function queueReportNotification({ incidenceId, email, ownerCode, requester, consentVersion }) {
+async function queueReportNotification({ incidenceId, email, ownerCode, requester, consentVersion, municipalConsentVersion }) {
   if (!getNotificationRuntimeConfig().enabled) return 'skipped';
   if (typeof email !== 'string' || !email.trim()) return 'skipped';
-  try { return await getNotificationService().subscribe({incidenceId,email,ownerCode,requester,consentVersion:consentVersion===MANUAL_POLICY_VERSION?consentVersion:undefined}); }
+  try { return await getNotificationService().subscribe({incidenceId,email,ownerCode,requester,consentVersion:consentVersion===MANUAL_POLICY_VERSION?consentVersion:undefined,municipalConsentVersion:municipalConsentVersion===MUNICIPAL_POLICY_VERSION?municipalConsentVersion:undefined}); }
   catch (_) { return 'failed'; } // Never log address, token, body or SQL error values.
 }
 function publicRoutes() {
   const router=express.Router();
   router.use((_req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');next();});
-  router.use(rateLimit({windowMs:60000,max:12,standardHeaders:true,legacyHeaders:false}));
+  const mutationLimiter=rateLimit({windowMs:60000,max:12,standardHeaders:true,legacyHeaders:false});
+  const previewLimiter=rateLimit({windowMs:60000,max:30,standardHeaders:true,legacyHeaders:false});
+  router.use((req,res,next)=>req.method!=='POST'?next():(req.path.endsWith('/preview')?previewLimiter:mutationLimiter)(req,res,next));
   router.post('/comprobar',async(req,res)=>{
     if(getNotificationRuntimeConfig().key.length!==32)return res.status(404).json({ok:false});
     try {const result=await getNotificationService().respond({token:req.body?.token,choice:req.body?.choice});return res.status(result?200:410).json(result||{ok:false});}
+    catch(_){return res.status(503).json({ok:false});}
+  });
+  const scoped=fn=>async(req,res)=>{
+    if(getNotificationRuntimeConfig().key.length!==32)return res.status(404).json({ok:false});
+    try{const result=await fn(req.body||{});return res.status(result?200:410).json(result||{ok:false});}
+    catch(_){return res.status(503).json({ok:false});}
+  };
+  router.post('/comprobar/preview',scoped(body=>getNotificationService().preview({token:body.token})));
+  router.post('/ayuntamiento/preview',scoped(body=>getNotificationService().municipalPreview({token:body.token})));
+  router.post('/ayuntamiento/confirmar',scoped(body=>getNotificationService().municipalConfirm({token:body.token})));
+  router.post('/ayuntamiento/autor',async(req,res)=>{
+    try{const result=await getNotificationService().municipalOwnerConfirm({incidenciaId:req.body?.incidenciaId,codigoUnico:req.body?.codigoUnico});return res.status(result?200:404).json(result||{ok:false});}
     catch(_){return res.status(503).json({ok:false});}
   });
   router.post('/cancelar',async(req,res)=>{

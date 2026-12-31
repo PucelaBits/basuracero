@@ -225,6 +225,10 @@
             <span>{{ incidencia.avisos_externos }}</span>
           </span>
         </v-btn>
+        <div v-if="puedeConfirmarAvisoMunicipal" class="mt-2 text-center" style="width:100%">
+          <v-btn v-if="!avisoMunicipalConfirmado" variant="text" size="small" color="primary" :loading="confirmandoAvisoMunicipal" :disabled="confirmandoAvisoMunicipal" @click="confirmarAvisoMunicipal">Ya he avisado</v-btn>
+          <span v-else role="status" class="text-caption text-medium-emphasis">Aviso confirmado por ti</span>
+        </div>
         <v-btn v-if="puedeConsentirAdicional && !consentimientoAdicionalSolicitado" variant="text" size="small" class="mt-2" @click="mostrarConsentimientoAdicional = true">Recibir un recordatorio adicional</v-btn>
       </v-card-actions>
       <v-dialog v-model="mostrarConsentimientoAdicional" max-width="400">
@@ -465,6 +469,26 @@ export default {
     const mostrarDialogoExito = ref(false);
     const notificationStatus = computed(() => (runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true') ? route.query.notificationStatus : undefined);
     const mostrarConsentimientoAdicional = ref(false);
+    const confirmandoAvisoMunicipal = ref(false);
+    const avisoMunicipalConfirmado = ref(false);
+    const puedeConfirmarAvisoMunicipal = computed(() =>
+      (runtimeConfig.NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED === true || runtimeConfig.NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED === 'true') &&
+      runtimeConfig.NOTIFICATIONS_MUNICIPAL_CONSENT_VERSION === 'v6-municipal-24h' &&
+      (runtimeConfig.WHATSAPP_SHARE_ENABLED === true || runtimeConfig.WHATSAPP_SHARE_ENABLED === 'true') &&
+      props.incidencia?.estado === 'activa' && Boolean(localStorage.getItem(`incidencia_${props.incidencia.id}`))
+    );
+    const confirmarAvisoMunicipal = async () => {
+      if (!puedeConfirmarAvisoMunicipal.value || confirmandoAvisoMunicipal.value || avisoMunicipalConfirmado.value) return;
+      const id = Number(props.incidencia.id);
+      confirmandoAvisoMunicipal.value = true;
+      try {
+        const { data } = await axios.post('/api/notificaciones/ayuntamiento/autor', { incidenciaId: id, codigoUnico: localStorage.getItem(`incidencia_${id}`) });
+        if (data?.ok !== true || data.incidenciaId !== id || data.acknowledged !== true) throw Error('confirmation');
+        if (Number(props.incidencia.id) === id && isComponentMounted.value) { avisoMunicipalConfirmado.value = true; snackbarText.value = 'Gracias. Hemos registrado que ya has avisado.'; }
+      } catch (_) { snackbarText.value = 'No se ha podido confirmar ahora. Vuelve a intentarlo.'; }
+      finally { confirmandoAvisoMunicipal.value = false; if (isComponentMounted.value) snackbar.value = true; }
+    };
+    watch(() => props.incidencia?.id, () => { avisoMunicipalConfirmado.value = false; });
     const consentimientoAdicionalEnCurso = ref(false);
     const consentimientoAdicionalSolicitado = ref(false);
     const puedeConsentirAdicional = computed(() =>
@@ -795,6 +819,10 @@ export default {
       }
 
       cargarNombreGuardado();
+      if (route.query.avisarAyuntamiento === '1' && Number(route.params.id) === Number(props.incidencia.id)) {
+        const query = { ...route.query }; delete query.avisarAyuntamiento; router.replace({ query });
+        if (props.incidencia.estado === 'activa' && whatsAppShare.isEnabled.value) mostrarDialogoWhatsApp.value = true;
+      }
       if (route.query.confirmarSolucion === 'true' && Number(route.params.id) === Number(props.incidencia.id)) {
         const query = { ...route.query }
         delete query.confirmarSolucion
@@ -976,6 +1004,10 @@ export default {
       geoLink,
       mostrarDialogoExito,
       notificationStatus,
+      puedeConfirmarAvisoMunicipal,
+      avisoMunicipalConfirmado,
+      confirmandoAvisoMunicipal,
+      confirmarAvisoMunicipal,
       mostrarConsentimientoAdicional,
       consentimientoAdicionalEnCurso,
       consentimientoAdicionalSolicitado,

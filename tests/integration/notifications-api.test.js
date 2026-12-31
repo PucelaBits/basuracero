@@ -99,3 +99,29 @@ test('all four actual public incident creations persist the same voluntary email
  expect(contacts).toEqual(ids.map(incidencia_id=>({incidencia_id,has_email:1,email_verified_at:null,requester_fingerprint:''})));
  expect((await dbAsync.get(`SELECT COUNT(*) n FROM notification_jobs j JOIN notification_subscriptions s ON s.id=j.subscription_id WHERE s.incidencia_id IN (${ids.map(()=>'?').join(',')})`,ids)).n).toBe(0);
 });
+test('public previews are read-only and municipal link requires actual separate consent and POST',async()=>{
+ app=await require('../../src/server/app').createApp({logger:{log:()=>{},warn:()=>{},error:()=>{}}}); // new isolated HTTP limiter window
+ for(const [key,value] of [['WHATSAPP_SHARE_ENABLED','true'],['WHATSAPP_SHARE_PHONE','123456789'],['WHATSAPP_SHARE_RECIPIENT_NAME','Organismo ficticio'],['NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED','true']])
+   await dbAsync.run('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[key,value]);
+ await require('../../src/server/admin/settings').getAppSettings({refresh:true});
+ const cfg=(await request(app).get('/api/config')).body;expect(cfg.NOTIFICATIONS_MUNICIPAL_CONSENT_VERSION).toBe('v6-municipal-24h');
+ const created=await postReport('municipal-actual@example.invalid').field('notificationMunicipalConsentVersion','v6-municipal-24h');
+ expect(created.status).toBe(200);const id=created.body.id;
+ const sub=await dbAsync.get('SELECT id,municipal_consented_at,municipal_due_at FROM notification_subscriptions WHERE incidencia_id=?',[id]);expect(sub.municipal_due_at-sub.municipal_consented_at).toBe(86400);
+ const vote=await dbAsync.run('INSERT INTO reportes_solucion(incidencia_id,es_autor) VALUES(?,0)',[id]);
+ const job=(await request(internal).post('/internal/notifications/claim').set('Authorization',auth).send({kind:'event',subscriptionId:sub.id,eventId:vote.lastID})).body.job;
+ const mt=job.text.match(/\/avisar#token=([0-9a-f.]+)/)[1],rt=job.text.match(/choice=si&token=([0-9a-f.]+)/)[1];
+ await request(app).get('/avisar');await request(app).get('/api/notificaciones/ayuntamiento/confirmar');
+ const pv=await request(app).post('/api/notificaciones/comprobar/preview').send({token:rt});
+ expect(pv.status).toBe(200);expect(pv.headers['cache-control']).toBe('no-store');expect(pv.body).toMatchObject({incidenciaId:id,state:'activa',usedChoice:null,closedByEmail:false,street:'Calle de Santiago',type:'Basura u objetos abandonados'});expect(pv.body.photo).toMatch(/^\/uploads\/[0-9a-f-]+\.jpg$/);expect(JSON.stringify(pv.body)).not.toContain('María');
+ const mp=await request(app).post('/api/notificaciones/ayuntamiento/preview').send({token:mt});expect(mp.body).toMatchObject({acknowledged:false,recipientName:'Organismo ficticio',incidenciaId:id});
+ expect((await dbAsync.get('SELECT email_verified_at FROM notification_subscriptions WHERE id=?',[sub.id])).email_verified_at).toBeNull();
+ expect((await request(app).post('/api/notificaciones/ayuntamiento/confirmar').send({token:rt})).status).toBe(410);
+ const confirmed=await request(app).post('/api/notificaciones/ayuntamiento/confirmar').send({token:mt});
+ expect(confirmed.status).toBe(200);expect(confirmed.body).toEqual({ok:true,incidenciaId:id,acknowledged:true,replayed:false});
+ expect((await request(app).post('/api/notificaciones/ayuntamiento/confirmar').send({token:mt})).body.replayed).toBe(true);
+ expect((await dbAsync.get('SELECT COUNT(*) n FROM external_report_events WHERE incidencia_id=?',[id])).n).toBe(0);
+ expect((await dbAsync.get('SELECT estado FROM incidencias WHERE id=?',[id])).estado).toBe('activa');
+ expect((await request(app).post('/api/notificaciones/comprobar').send({token:rt,choice:'no'})).status).toBe(200);
+ expect((await request(app).post('/api/notificaciones/comprobar/preview').send({token:rt})).body.usedChoice).toBe('no');
+});

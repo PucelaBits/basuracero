@@ -422,7 +422,7 @@ async function createApp({ logger = console } = {}) {
       }
     });
   });
-  app.get(['/notificaciones','/comprobar'], (_req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');next();});
+  app.get(['/notificaciones','/comprobar','/avisar'], (_req,res,next)=>{res.set('Cache-Control','no-store');res.set('Referrer-Policy','no-referrer');next();});
   app.get('*', dynamicPageLimiter, async (_req, res, next) => {
     try {
       const settings = await getAppSettings();

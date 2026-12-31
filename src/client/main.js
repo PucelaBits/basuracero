@@ -14,13 +14,14 @@ import { prepareDomainMigration } from './utils/domainMigration'
 async function bootstrap() {
   // El token de correo nunca entra en el router, Analytics ni almacenamiento.
   const esComprobarCorreo = /^\/comprobar\/?$/.test(location.pathname)
-  const esEnlaceCorreo = esComprobarCorreo || /^\/notificaciones\/?$/.test(location.pathname);
+  const esAvisarCorreo = /^\/avisar\/?$/.test(location.pathname)
+  const esEnlaceCorreo = esComprobarCorreo || esAvisarCorreo || /^\/notificaciones\/?$/.test(location.pathname);
   let enlaceCorreo = null
   if (esEnlaceCorreo) {
     const fragment = new URLSearchParams(location.hash.slice(1))
-    enlaceCorreo = esComprobarCorreo
-      ? { choice: fragment.get('choice') || '', token: fragment.get('token') || '' }
-      : { action: fragment.get('action') || '', token: fragment.get('token') || '' }
+    const campo = esComprobarCorreo || esAvisarCorreo ? 'choice' : 'action'
+    const soloUno = fragment.getAll('token').length === 1 && fragment.getAll(campo).length === 1
+    enlaceCorreo = { [campo]: soloUno ? fragment.get(campo) : '', token: soloUno ? fragment.get('token') : '' }
     history.replaceState(history.state, '', location.pathname)
     // Otro enlace de correo puede abrirse en la misma pestaña con solo cambiar el fragmento.
     window.addEventListener('hashchange', () => { if (location.hash) location.reload() })
@@ -62,7 +63,9 @@ async function bootstrap() {
   if (esEnlaceCorreo) {
     const { default: PaginaCorreo } = esComprobarCorreo
       ? await import('./components/ComprobarIncidencia.vue')
-      : await import('./components/NotificacionesCorreo.vue')
+      : esAvisarCorreo
+        ? await import('./components/AvisarAyuntamiento.vue')
+        : await import('./components/NotificacionesCorreo.vue')
     createApp(PaginaCorreo, enlaceCorreo).use(vuetify).mount('#app')
     return
   }

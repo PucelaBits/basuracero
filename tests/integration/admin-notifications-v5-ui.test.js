@@ -80,11 +80,11 @@ test('blocked preview has no confirm nonce and invalidates previous preview',asy
 
 test('admin detail shows mailbox verification and observations without exposing address; moderator does not see private summary',async()=>{
  await new Promise((resolve,reject)=>db.run("INSERT INTO incidencias(id,tipo_id,descripcion,nombre,estado,latitud,longitud) VALUES(1,1,'Prueba ficticia','Vecina ficticia','solucionada',41.65,-4.73)",e=>e?reject(e):resolve()));
- const flags={...mockSummary,active:false,state:'retained',stoppedReason:'email-closed',emailVerified:true,emailVerifiedAt:1893456000,closedByEmail:true,lastPendingObservedAt:1893456001,email:'private@example.invalid'};
+ const flags={...mockSummary,active:false,state:'retained',stoppedReason:'email-closed',emailVerified:true,emailVerifiedAt:1893456000,closedByEmail:true,lastPendingObservedAt:1893456001,municipalConfirmedAt:1893456002,municipalConfirmedSource:'email_link',municipalConsent:true,history:[{kind:'municipal',state:'sent',sentAt:1893456001}],email:'private@example.invalid'};
  mockService.adminSummary.mockResolvedValueOnce(flags);
  const detail=await admin.get('/admin/incidencias/1');
- expect(detail.status).toBe(200);expect(detail.text).toContain('Correo verificado');expect(detail.text).toContain('Cerrada desde enlace de correo');expect(detail.text).toContain('Última comprobación: sigue pendiente');expect(detail.text).not.toContain('private@example.invalid');
- const mod=await moderator.get('/admin/incidencias/1');expect(mod.text).not.toContain('Correo verificado');expect(mod.text).not.toContain('Última comprobación: sigue pendiente');
+ expect(detail.status).toBe(200);expect(detail.text).toContain('Correo verificado');expect(detail.text).toContain('Cerrada desde enlace de correo');expect(detail.text).toContain('Última comprobación: sigue pendiente');expect(detail.text).toContain('Confirmó haber avisado al organismo');expect(detail.text).toContain('No acredita recepción');expect(detail.text).toContain('Recordatorio de aviso al organismo');expect(detail.text).not.toContain('private@example.invalid');
+ const mod=await moderator.get('/admin/incidencias/1');expect(mod.text).not.toContain('Correo verificado');expect(mod.text).not.toContain('Última comprobación: sigue pendiente');expect(mod.text).not.toContain('Confirmó haber avisado al organismo');
  mockService.adminSummary.mockResolvedValueOnce({...mockSummary,emailVerified:false,closedByEmail:false});
  const unverified=await admin.get('/admin/incidencias/1');expect(unverified.text).toContain('Correo no verificado');
 });
