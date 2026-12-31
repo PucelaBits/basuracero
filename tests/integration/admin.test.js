@@ -561,6 +561,7 @@ describe('Panel admin', () => {
         WHATSAPP_SHARE_DIALOG_TITLE: 'Enviar incidencia',
         WHATSAPP_SHARE_DIALOG_TEXT: 'Se abrirá WhatsApp.',
         WHATSAPP_SHARE_DIALOG_NOTE: 'Revisa el mensaje antes de enviarlo.',
+        WHATSAPP_SHARE_DIALOG_FINAL_STEP: 'Pulsa «Finalizar petición» y guarda el código de referencia.',
         FRIENDLYCAPTCHA_ENABLED: 'false',
         FRIENDLYCAPTCHA_SITEKEY: '',
         FRIENDLYCAPTCHA_SECRET: '',
@@ -590,6 +591,7 @@ describe('Panel admin', () => {
     expect(config.body.WHATSAPP_SHARE_ENABLED).toBe('true');
     expect(config.body.WHATSAPP_SHARE_PHONE).toBe('34600100100');
     expect(config.body.WHATSAPP_REQUIRE_ACTIVATION).toBe('false');
+    expect(config.body.WHATSAPP_SHARE_DIALOG_FINAL_STEP).toBe('Pulsa «Finalizar petición» y guarda el código de referencia.');
     expect(config.body.WHATSAPP_SHARE_BUTTON_TEXT).toBe('Informar por WhatsApp');
     expect(config.body.WHATSAPP_SHARE_REPORT_COUNT_TEXT_PLURAL).toBe('{count} personas informaron al servicio municipal');
     expect(config.body.DISTANCIA_MAXIMA_CERCANAS).toBe('1500');
@@ -621,6 +623,11 @@ describe('Panel admin', () => {
     const partiallySaved = await settingsService.getAppSettings();
     expect(partiallySaved.TEXTO_BOTON_RESOLVER).toBe('Cerrar incidencia');
     expect(partiallySaved.APP_NAME).toBe('Basura Cero Test');
+    const oldWhatsAppForm = Object.fromEntries(settingsService.SETTING_SECTIONS.whatsapp.filter(k=>k!=='WHATSAPP_SHARE_DIALOG_FINAL_STEP').map(k=>[k,partiallySaved[k]]));
+    const legacySection = await agent.post('/admin/configuracion').set('accept','application/json').type('form').send({...oldWhatsAppForm,_csrf:extractCsrfToken(page.text),_section:'whatsapp'});
+    expect(legacySection.status).toBe(200);
+    expect((await settingsService.getAppSettings()).WHATSAPP_SHARE_DIALOG_FINAL_STEP).toBe('Pulsa «Finalizar petición» y guarda el código de referencia.');
+    expect((await agent.get('/admin/configuracion')).text).toContain('whatsapp-final-step-fields');
 
     const incidencia = await dbAsync.run(
       `INSERT INTO incidencias (

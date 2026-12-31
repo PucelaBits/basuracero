@@ -221,14 +221,19 @@
       max-width="500px"
     >
       <v-card>
-        <v-card-title class="headline">
+        <v-card-title class="whatsapp-dialog-title headline text-wrap">
           <v-icon left>mdi-whatsapp</v-icon>
-          {{ whatsAppShare.dialogTitle }}
+          {{ whatsAppShare.detailDialogTitle }}
         </v-card-title>
         <v-card-text>
-          {{ whatsAppShare.dialogText }}
-          <br>
-          <br><span class="subtitle-text"><strong>Nota:</strong> {{ whatsAppShare.dialogNote }}</span>
+          <ol v-if="whatsAppShare.requiresActivation.value" class="pl-5 mb-2">
+            <li v-for="(step, index) in whatsAppShare.activationSteps.value" :key="index" class="mb-2">{{ step }}</li>
+          </ol>
+          <template v-else>
+            {{ whatsAppShare.dialogText }}
+            <br>
+            <br><span class="subtitle-text"><strong>Nota:</strong> {{ whatsAppShare.dialogNote }}</span>
+          </template>
           <v-checkbox
             v-model="añadirAFavoritas"
             label="Añadir a mis favoritas"
@@ -236,8 +241,8 @@
             :value="true"
           ></v-checkbox>
         </v-card-text>
-        <v-card-actions>
-          <v-btn color="primary" text @click="enviarWhatsAppYFavoritos">Aceptar</v-btn>
+        <v-card-actions class="whatsapp-dialog-actions flex-wrap justify-end">
+          <v-btn color="primary" text @click="enviarWhatsAppYFavoritos">Abrir WhatsApp</v-btn>
           <v-btn color="error" text @click="mostrarDialogoWhatsApp = false">Cancelar</v-btn>
         </v-card-actions>
       </v-card>
@@ -825,6 +830,10 @@ export default {
 </script>
 
 <style scoped>
+.whatsapp-dialog-title { overflow-wrap: anywhere; }
+.whatsapp-dialog-actions { gap: 4px; }
+.whatsapp-dialog-actions :deep(.v-btn) { min-width: 0; max-width: 100%; height: auto; min-height: var(--v-btn-height, 36px); padding-block: 8px; margin: 0 !important; white-space: normal; }
+.whatsapp-dialog-actions :deep(.v-btn__content) { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .incidencias-cercanas-card {
   display: flex;
   flex-direction: column;

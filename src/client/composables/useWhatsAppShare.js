@@ -2,6 +2,7 @@ import { computed } from 'vue';
 import axios from 'axios';
 import { enviarEventoMatomo } from '../utils/analytics';
 import { getRuntimeConfig } from '../utils/runtimeConfig';
+import { municipalRecipientTo } from '../utils/municipalRecipient';
 
 export function useWhatsAppShare() {
   const config = getRuntimeConfig();
@@ -19,6 +20,37 @@ export function useWhatsAppShare() {
   const dialogNote = computed(() => requiresActivation.value
     ? config.WHATSAPP_SHARE_DIALOG_NOTE
     : 'Revisa el contenido antes de enviarlo.');
+
+  // Recognize only the bundled defaults; preserve deliberately customized text.
+  const defaultTitles = ['Compartir por WhatsApp', 'Informar por WhatsApp'];
+  const defaultTexts = [
+    'Se abrirá el WhatsApp del organismo responsable.',
+    'Cuando pulses aceptar se te redirigirá al WhatsApp del ayuntamiento. Envía el mensaje que aparece para iniciar el bot.'
+  ];
+  const defaultNotes = [
+    'Después, pega la información de la incidencia.',
+    'Después, deja pulsado sobre el cuadro de escritura y da Pegar, se autorellenará la ubicación y descripción de esta incidencia.'
+  ];
+  const normalize = value => String(value || '').trim().replace(/\s+/g, ' ');
+  const customOrDefault = (value, defaults, fallback) => {
+    const text = normalize(value);
+    return !text || defaults.includes(text) ? fallback : String(value).trim();
+  };
+  const detailDialogTitle = computed(() => {
+    const recipient = normalize(config.WHATSAPP_SHARE_RECIPIENT_NAME || 'Ayuntamiento');
+    const title = 'Avisar ' + municipalRecipientTo(recipient);
+    return customOrDefault(dialogTitle.value, defaultTitles, title);
+  });
+  const activationSteps = computed(() => {
+    if (!requiresActivation.value) return [];
+    const steps = [
+      customOrDefault(dialogText.value, defaultTexts, 'Envía el mensaje de inicio.'),
+      customOrDefault(dialogNote.value, defaultNotes, 'Mantén pulsado el cuadro de texto, pega el aviso y envíalo.')
+    ];
+    const finalStep = String(config.WHATSAPP_SHARE_DIALOG_FINAL_STEP || '').trim();
+    if (finalStep) steps.push(finalStep);
+    return steps;
+  });
 
   const enviarWhatsApp = (incidencia) => {
     if (!isEnabled.value) return;
@@ -48,6 +80,8 @@ export function useWhatsAppShare() {
     buttonText,
     reportCountText,
     dialogTitle,
+    detailDialogTitle,
+    activationSteps,
     dialogText,
     dialogNote,
     requiresActivation,

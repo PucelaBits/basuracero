@@ -5812,6 +5812,10 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken, notific
               ${field('WHATSAPP_SHARE_DIALOG_TITLE', 'Título del aviso', { maxLength: 100 })}
               ${field('WHATSAPP_SHARE_DIALOG_TEXT', 'Mensaje antes de abrir WhatsApp', { textarea: true, maxLength: 300, wide: true })}
               ${field('WHATSAPP_SHARE_DIALOG_NOTE', 'Indicación para pegar la incidencia', { textarea: true, maxLength: 300, wide: true })}
+              <div id="whatsapp-final-step-fields" class="field-wide"${settings.WHATSAPP_REQUIRE_ACTIVATION === 'true' ? '' : ' hidden'}>
+                ${field('WHATSAPP_SHARE_DIALOG_FINAL_STEP', 'Último paso del bot (opcional)', { textarea: true, maxLength: 160, wide: true, required: false })}
+                <p class="small">Solo se muestra cuando es necesario iniciar el bot. Déjalo vacío si no hay ninguna instrucción final adicional.</p>
+              </div>
             </div>
             ${sectionSaveButton('Reporte por WhatsApp', 'whatsapp')}
           </section>
@@ -6153,6 +6157,7 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken, notific
             const requiresActivation = form.WHATSAPP_REQUIRE_ACTIVATION.value === 'true';
             const dependentFields = document.getElementById('whatsapp-dependent-fields');
             dependentFields.hidden = !enabled;
+            document.getElementById('whatsapp-final-step-fields').hidden = !enabled || !requiresActivation;
             form.WHATSAPP_SHARE_ENABLED.setAttribute('aria-expanded', String(enabled));
             form.WHATSAPP_SHARE_ENABLED.setAttribute('aria-controls', 'whatsapp-dependent-fields');
             document.getElementById('whatsapp-mode-title').textContent = enabled

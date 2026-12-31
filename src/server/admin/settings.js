@@ -60,6 +60,7 @@ const SETTING_DEFINITIONS = {
   WHATSAPP_SHARE_DIALOG_TITLE: { fallback: () => process.env.VITE_WHATSAPP_SHARE_DIALOG_TITLE || 'Compartir por WhatsApp', maxLength: 100 },
   WHATSAPP_SHARE_DIALOG_TEXT: { fallback: () => process.env.VITE_WHATSAPP_SHARE_DIALOG_TEXT || 'Se abrirá el WhatsApp del organismo responsable.', maxLength: 300 },
   WHATSAPP_SHARE_DIALOG_NOTE: { fallback: () => process.env.VITE_WHATSAPP_SHARE_DIALOG_NOTE || 'Después, pega la información de la incidencia.', maxLength: 300 },
+  WHATSAPP_SHARE_DIALOG_FINAL_STEP: { fallback: () => process.env.VITE_WHATSAPP_SHARE_DIALOG_FINAL_STEP || '', maxLength: 160 },
   FRIENDLYCAPTCHA_ENABLED: {
     fallback: () => process.env.friendlycaptcha_enabled || process.env.VITE_FRIENDLYCAPTCHA_ENABLED || (process.env.NODE_ENV === 'production' ? 'true' : 'false'),
     type: 'boolean'
@@ -101,7 +102,7 @@ const SETTING_SECTIONS = {
     'WHATSAPP_SHARE_ENABLED', 'WHATSAPP_SHARE_PHONE', 'WHATSAPP_SHARE_RECIPIENT_NAME', 'WHATSAPP_REQUIRE_ACTIVATION',
     'WHATSAPP_SHARE_BUTTON_TEXT', 'WHATSAPP_SHARE_REPORT_COUNT_TEXT_SINGULAR',
     'WHATSAPP_SHARE_REPORT_COUNT_TEXT_PLURAL', 'WHATSAPP_SHARE_DIALOG_TITLE',
-    'WHATSAPP_SHARE_DIALOG_TEXT', 'WHATSAPP_SHARE_DIALOG_NOTE'
+    'WHATSAPP_SHARE_DIALOG_TEXT', 'WHATSAPP_SHARE_DIALOG_NOTE', 'WHATSAPP_SHARE_DIALOG_FINAL_STEP'
   ],
   services: [
     'FRIENDLYCAPTCHA_ENABLED', 'FRIENDLYCAPTCHA_SITEKEY', 'FRIENDLYCAPTCHA_SECRET',
@@ -288,6 +289,8 @@ async function updateAppSettings(input, actingAdminId, { keys = Object.keys(SETT
   const next = { ...before };
   for (const key of allowedKeys) {
     const rawValue = input[key];
+    // Older admin forms did not include this optional copy field. Do not clear a saved value silently.
+    if(key==='WHATSAPP_SHARE_DIALOG_FINAL_STEP'&&!Object.prototype.hasOwnProperty.call(input,key))continue;
     next[key] = SETTING_DEFINITIONS[key].sensitive && !String(rawValue || '').trim()
       ? before[key]
       : validateValue(key, rawValue);

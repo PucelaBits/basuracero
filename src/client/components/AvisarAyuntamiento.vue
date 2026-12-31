@@ -1,7 +1,7 @@
 <template>
   <v-app>
     <v-main class="d-flex align-center justify-center bg-grey-lighten-4">
-      <v-card max-width="440" width="100%" class="ma-4 pa-3" elevation="2">
+      <v-card max-width="440" width="100%" class="municipal-confirm-card ma-4 pa-3" elevation="2">
         <p class="text-overline text-primary px-4">{{ appName }}</p>
         <v-card-title class="text-wrap" tag="h1">{{ titulo }}</v-card-title>
         <v-card-text>
@@ -9,8 +9,7 @@
           <p v-else-if="cargando" role="status">Cargando aviso…</p>
           <template v-else-if="preview">
             <NotificationIncidentPreview :photo="preview.photo" :street="preview.street" :type="preview.type" />
-            <p v-if="preview.recipientName" class="text-body-2 text-medium-emphasis mb-2">Destinatario: {{ preview.recipientName }}</p>
-            <p>Confirma solo si ya has enviado el aviso.</p>
+            <p>Confirma solo si ya le has enviado el aviso.</p>
           </template>
           <p v-if="!resultado && errorTemporal" role="alert" class="mt-3 text-error">{{ errorTemporal }}</p>
         </v-card-text>
@@ -37,6 +36,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { getRuntimeConfig } from '../utils/runtimeConfig'
 import { notificationPost, safePreviewPhoto, validEmailActionToken, validPreview, validPreviewText } from '../utils/notificationPreview'
 import NotificationIncidentPreview from './NotificationIncidentPreview.vue'
+import { municipalRecipientTo } from '../utils/municipalRecipient'
 
 const props = defineProps({ token: String, choice: String })
 const config = getRuntimeConfig()
@@ -47,8 +47,10 @@ const choices = ['done','now']
 const cargando = ref(false), enviando = ref(false), preview = ref(null)
 const resultado = ref(valido ? '' : 'Este enlace no es válido. Abre de nuevo el enlace del correo.')
 const errorTemporal = ref(''), incidenciaId = ref(null), resultadoTexto = ref(null)
+const destinatario = computed(() => (preview.value?.recipientName || config.WHATSAPP_SHARE_RECIPIENT_NAME || 'Ayuntamiento').trim())
+const destinatarioConArticulo = computed(() => municipalRecipientTo(destinatario.value))
 const titulo = computed(() => resultado.value ? (incidenciaId.value ? 'Confirmación registrada' : 'Enlace no disponible')
-  : props.choice === 'now' ? 'Abriendo aviso…' : '¿Ya has avisado?')
+  : props.choice === 'now' ? 'Abriendo aviso…' : `¿Has avisado ${destinatarioConArticulo.value}?`)
 const enlaceAvisar = computed(() => preview.value ? `/i/${preview.value.incidenciaId}${whatsAppEnabled ? '?avisarAyuntamiento=1' : ''}` : undefined)
 
 async function mostrarResultado(texto, id = null) {
@@ -88,4 +90,7 @@ onMounted(cargarPreview)
 </script>
 <style scoped>
 .resultado-texto:focus { outline: none; }
+.municipal-confirm-card { min-width: 0; overflow-wrap: anywhere; }
+.municipal-confirm-card :deep(.v-btn) { min-width: 0; max-width: 100%; height: auto; min-height: var(--v-btn-height, 44px); padding-block: 10px; white-space: normal; }
+.municipal-confirm-card :deep(.v-btn__content) { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 </style>
