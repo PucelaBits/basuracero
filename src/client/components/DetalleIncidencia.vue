@@ -234,7 +234,7 @@
       <v-dialog v-model="mostrarConsentimientoAdicional" max-width="400">
         <v-card>
           <v-card-title class="text-wrap">Recordatorio adicional</v-card-title>
-          <v-card-text>Si sigue pendiente mucho tiempo, autorizas un único aviso adicional por correo, al menos 30 días después del anterior. Solo se aplica si ya tienes avisos activos para esta incidencia. Puedes cancelar o eliminar tu correo desde los enlaces de los mensajes.</v-card-text>
+          <v-card-text>Si sigue pendiente, puedes recibir un único recordatorio adicional, al menos {{ recordatorioAdicionalDias }} días después del primero. Solo si tienes avisos activos para esta incidencia. Puedes cancelar los avisos o eliminar tu correo desde cada mensaje.</v-card-text>
           <v-card-actions>
             <v-btn variant="text" @click="mostrarConsentimientoAdicional = false">Cancelar</v-btn>
             <v-spacer />
@@ -429,7 +429,7 @@ import { useHead } from '@unhead/vue';
 import { useWhatsAppShare } from '../composables/useWhatsAppShare';
 import TipoLink from './TipoLink.vue';
 import HashtagText from './HashtagText.vue';
-import { getRuntimeConfig } from '../utils/runtimeConfig';
+import { getRuntimeConfig, manualConsentSnapshot } from '../utils/runtimeConfig';
 import { getCartoTileUrl } from '../utils/mapTiles';
 
 const TIPOS_INCIDENCIAS_INICIALES = JSON.parse(import.meta.env.VITE_TIPOS_INCIDENCIAS_INICIALES || '[]')
@@ -495,10 +495,10 @@ export default {
     watch(() => props.incidencia?.id, () => { avisoMunicipalConfirmado.value = false; });
     const consentimientoAdicionalEnCurso = ref(false);
     const consentimientoAdicionalSolicitado = ref(false);
+    const consentimientoAdicional = manualConsentSnapshot(runtimeConfig);
+    const recordatorioAdicionalDias = consentimientoAdicional?.days;
     const puedeConsentirAdicional = computed(() =>
-      (runtimeConfig.NOTIFICATIONS_ENABLED === true || runtimeConfig.NOTIFICATIONS_ENABLED === 'true') &&
-      (runtimeConfig.NOTIFICATIONS_MANUAL_ENABLED === true || runtimeConfig.NOTIFICATIONS_MANUAL_ENABLED === 'true') &&
-      runtimeConfig.NOTIFICATIONS_MANUAL_CONSENT_VERSION === 'v5-manual-extra' &&
+      Boolean(consentimientoAdicional) &&
       props.incidencia?.estado === 'activa' && Boolean(localStorage.getItem(`incidencia_${props.incidencia.id}`))
     );
     watch(() => props.incidencia?.id, () => { consentimientoAdicionalSolicitado.value = false; mostrarConsentimientoAdicional.value = false; });
@@ -510,7 +510,7 @@ export default {
           incidenciaId: props.incidencia.id,
           codigoUnico: localStorage.getItem(`incidencia_${props.incidencia.id}`),
           consent: true,
-          policyVersion: 'v5-manual-extra'
+          policyVersion: consentimientoAdicional.version
         });
         consentimientoAdicionalSolicitado.value = true;
         mostrarConsentimientoAdicional.value = false;
@@ -1016,6 +1016,7 @@ export default {
       consentimientoAdicionalEnCurso,
       consentimientoAdicionalSolicitado,
       puedeConsentirAdicional,
+      recordatorioAdicionalDias,
       consentirAdicional,
       cerrarDialogoExito,
       clickGeoLink,

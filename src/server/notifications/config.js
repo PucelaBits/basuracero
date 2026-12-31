@@ -12,13 +12,21 @@ const NOTIFICATION_SETTING_SPECS = Object.freeze({
   NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO: { defaultValue: '', maxLength: 1000 },
   NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED: { defaultValue: 'false', type: 'boolean' },
   NOTIFICATIONS_MANUAL_ENABLED: { defaultValue: 'false', type: 'boolean' },
-  NOTIFICATIONS_MANUAL_COOLDOWN_DAYS: { defaultValue: '30', type: 'integer', min: 30, max: 365 },
+  NOTIFICATIONS_MANUAL_COOLDOWN_DAYS: { defaultValue: '30', type: 'integer', min: 8, max: 365 },
   NOTIFICATIONS_MANUAL_DAILY_LIMIT: { defaultValue: '10', type: 'integer', min: 1, max: 10 },
   NOTIFICATIONS_MANUAL_BATCH_LIMIT: { defaultValue: '250', type: 'integer', min: 1, max: 250 },
   NOTIFICATIONS_MANUAL_QUEUE_LIMIT: { defaultValue: '250', type: 'integer', min: 1, max: 250 }
 });
 const NOTIFICATION_SETTING_KEYS = Object.freeze(Object.keys(NOTIFICATION_SETTING_SPECS));
-const MANUAL_POLICY_VERSION = 'v5-manual-extra';
+const LEGACY_MANUAL_POLICY_VERSION = 'v5-manual-extra';
+const MANUAL_POLICY_VERSION = 'v7-manual-extra';
+function parseManualConsentMarker(marker) {
+  if(marker===LEGACY_MANUAL_POLICY_VERSION)return {version:LEGACY_MANUAL_POLICY_VERSION,days:30};
+  if(typeof marker!=='string')return null;
+  const match=/^v7-manual-extra:([1-9][0-9]{0,2})$/.exec(marker);
+  const days=match&&match[0]===marker?Number(match[1]):0;
+  return days>=8&&days<=365?{version:MANUAL_POLICY_VERSION,days}:null;
+}
 const MUNICIPAL_POLICY_VERSION = 'v6-municipal-24h';
 const POLICY_VERSION = 'v4-7d-incidence-lifetime-3-public-context';
 const SETTINGS_SEED_MARKER = '_NOTIFICATIONS_SETTINGS_SEEDED_V1';
@@ -109,7 +117,8 @@ function publicNotificationSettings(config = readNotificationConfig()) {
     NOTIFICATIONS_PRIVACY_PROVIDER: config.enabled ? config.provider : '',
     NOTIFICATIONS_PRIVACY_ADDITIONAL_INFO: config.enabled ? config.additionalInfo : '',
     NOTIFICATIONS_MANUAL_ENABLED: config.enabled && config.manualEnabled ? 'true' : 'false',
-    NOTIFICATIONS_MANUAL_CONSENT_VERSION: config.enabled && config.manualEnabled ? MANUAL_POLICY_VERSION : '',
+    NOTIFICATIONS_MANUAL_CONSENT_VERSION: config.enabled && config.manualEnabled ? `${MANUAL_POLICY_VERSION}:${config.manualCooldownDays}` : '',
+    NOTIFICATIONS_MANUAL_COOLDOWN_DAYS: config.enabled && config.manualEnabled ? String(config.manualCooldownDays) : '',
     NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED: config.enabled&&config.municipalEnabled?'true':'false',
     NOTIFICATIONS_MUNICIPAL_CONSENT_VERSION: config.enabled&&config.municipalEnabled?MUNICIPAL_POLICY_VERSION:''
   };
@@ -120,4 +129,4 @@ function secureEqual(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 module.exports = { readNotificationConfig, readNotificationPolicyFromDb, publicNotificationSettings, secureEqual, notificationSettingValue,
-  isValidNotificationSetting, NOTIFICATION_SETTING_KEYS, NOTIFICATION_SETTING_SPECS, SETTINGS_SEED_MARKER, MANUAL_POLICY_VERSION, MUNICIPAL_POLICY_VERSION };
+  isValidNotificationSetting, NOTIFICATION_SETTING_KEYS, NOTIFICATION_SETTING_SPECS, SETTINGS_SEED_MARKER, MANUAL_POLICY_VERSION, LEGACY_MANUAL_POLICY_VERSION, parseManualConsentMarker, MUNICIPAL_POLICY_VERSION };

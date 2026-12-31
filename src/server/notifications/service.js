@@ -1,11 +1,10 @@
 const crypto = require('crypto');
 const sqlite3 = require('sqlite3');
-const { secureEqual } = require('./config');
+const { secureEqual, parseManualConsentMarker, MANUAL_POLICY_VERSION, LEGACY_MANUAL_POLICY_VERSION } = require('./config');
 const { incidentContext, notificationEmail } = require('./emailContent');
 
 const DAY = 86400;
 const LEASE_SECONDS = 120;
-const MANUAL_POLICY = 'v5-manual-extra';
 const MUNICIPAL_POLICY = 'v6-municipal-24h';
 const BASIC_POLICY = 'v4-7d-incidence-lifetime-3-public-context';
 const FINAL = new Set(['sent', 'failed', 'unknown', 'skipped']);
@@ -48,7 +47,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     return {...config,...dynamic,key:config.key,baseURL:config.baseURL,workerToken:config.workerToken,uploadsDir:config.uploadsDir,port:config.port,
       enabled:dynamic?.enabled===true,manualEnabled:dynamic?.enabled===true&&dynamic?.manualEnabled===true,
       municipalEnabled:dynamic?.enabled===true&&dynamic?.municipalEnabled===true,
-      manualCooldownDays:bounded(dynamic?.manualCooldownDays,30,3650,30),
+      manualCooldownDays:bounded(dynamic?.manualCooldownDays,8,365,30),
       manualDailyLimit:bounded(dynamic?.manualDailyLimit,0,10,10),
       manualBatchLimit:bounded(dynamic?.manualBatchLimit,1,250,250),
       manualQueueLimit:bounded(dynamic?.manualQueueLimit,1,250,250)};
@@ -99,7 +98,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     await run('DELETE FROM notification_actions WHERE subscription_id=?',[id]);
     await run('DELETE FROM notification_delivery_history WHERE subscription_id=?',[id]);
     await run('DELETE FROM notification_jobs WHERE subscription_id=?', [id]);
-    await run(`UPDATE notification_subscriptions SET state='terminal', email_ciphertext=NULL, email_verified_at=NULL, expires_at=MAX(?,created_at+?),manual_consented_at=NULL,manual_policy_version=NULL,manual_cooldown_days=NULL,municipal_consented_at=NULL,municipal_due_at=NULL,municipal_test_override_until=NULL,municipal_cta_job_id=NULL,stopped_reason=NULL,stopped_at=NULL WHERE id=?`, [now, DAY, id]);
+    await run(`UPDATE notification_subscriptions SET state='terminal', email_ciphertext=NULL, email_verified_at=NULL, expires_at=MAX(?,created_at+?),manual_consented_at=NULL,manual_policy_version=NULL,manual_cooldown_days=NULL,manual_v7_cooldown_days=NULL,municipal_consented_at=NULL,municipal_due_at=NULL,municipal_test_override_until=NULL,municipal_cta_job_id=NULL,stopped_reason=NULL,stopped_at=NULL WHERE id=?`, [now, DAY, id]);
   }
   async function stopDelivery(id, now, reason, revokeActions=false) {
     const removed = revokeActions ? (await run('DELETE FROM notification_actions WHERE subscription_id=?', [id])).changes : 0;
@@ -147,7 +146,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       municipalEligible:row.municipalEligible===true
     };
   }
-  const factSQL = `SELECT s.id,s.incidencia_id,s.created_at,s.consented_at,s.expires_at,s.reminder_at,s.policy_version,s.manual_consented_at,s.manual_policy_version,s.manual_cooldown_days,s.state,s.baseline_vote_id,s.email_verified_at,s.municipal_consented_at,s.municipal_due_at,s.municipal_test_override_until,s.municipal_cta_job_id,s.email_ciphertext IS NOT NULL has_email,s.email_fingerprint,i.estado incident_state,i.cierre_origen closure_origin,i.cierre_canal closure_channel,
+  const factSQL = `SELECT s.id,s.incidencia_id,s.created_at,s.consented_at,s.expires_at,s.reminder_at,s.policy_version,s.manual_consented_at,s.manual_policy_version,s.manual_cooldown_days,s.manual_v7_cooldown_days,s.state,s.baseline_vote_id,s.email_verified_at,s.municipal_consented_at,s.municipal_due_at,s.municipal_test_override_until,s.municipal_cta_job_id,s.email_ciphertext IS NOT NULL has_email,s.email_fingerprint,i.estado incident_state,i.cierre_origen closure_origin,i.cierre_canal closure_channel,
     (SELECT MIN(r.id) FROM reportes_solucion r WHERE r.incidencia_id=s.incidencia_id AND r.id>s.baseline_vote_id AND r.es_autor=0) first_vote
     FROM notification_subscriptions s JOIN incidencias i ON i.id=s.incidencia_id`;
   async function getFacts(id) {
@@ -180,22 +179,29 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       // requester column empty for new contacts; its existing retention cleanup remains in place.
       const id = newId();
       const baseline=await get('SELECT COALESCE(MAX(id),0) id FROM reportes_solucion WHERE incidencia_id=?',[incidenceId]);
-      const manual=current.manualEnabled&&consentVersion===MANUAL_POLICY;
+      const manual=current.manualEnabled?parseManualConsentMarker(consentVersion):null;
+      const manualDays=manual?Math.max(manual.days,current.manualCooldownDays):null;
       const municipal=current.municipalEnabled&&municipalConsentVersion===MUNICIPAL_POLICY;
-      await run(`INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,expires_at,reminder_at,baseline_vote_id,policy_version,manual_consented_at,manual_policy_version,manual_cooldown_days,municipal_consented_at,municipal_due_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, Number(incidenceId), seal(email,id), fingerprint, '', now, now, null, now + 7*DAY, baseline.id, BASIC_POLICY,manual?now:null,manual?MANUAL_POLICY:null,manual?current.manualCooldownDays:null,municipal?now:null,municipal?now+DAY:null]);
+      await run(`INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,expires_at,reminder_at,baseline_vote_id,policy_version,manual_consented_at,manual_policy_version,manual_cooldown_days,manual_v7_cooldown_days,municipal_consented_at,municipal_due_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, Number(incidenceId), seal(email,id), fingerprint, '', now, now, null, now + 7*DAY, baseline.id, BASIC_POLICY,manual?now:null,manual?manual.version:null,manual?Math.max(30,manualDays):null,manual?.version===MANUAL_POLICY_VERSION?manualDays:null,municipal?now:null,municipal?now+DAY:null]);
       // Explicit voluntary field on author creation: consent, NOT proof of email ownership.
       // No mail or outbox job is created until an actual notification condition occurs.
       return 'queued';
     });
   }
   async function enableManualConsent({incidenceId,ownerCode,consent,policyVersion}={}) {
-    if(!strictId(incidenceId)||consent!==true||policyVersion!==MANUAL_POLICY||typeof ownerCode!=='string')return false;
+    const marker=parseManualConsentMarker(policyVersion);
+    if(!strictId(incidenceId)||consent!==true||!marker||typeof ownerCode!=='string')return false;
     return transaction(async()=>{
       const current=await policy();if(!current.manualEnabled)return false;
       const incidence=await get("SELECT codigo_unico,estado FROM incidencias WHERE id=?",[incidenceId]);
       if(!incidence||incidence.estado!=='activa'||!incidence.codigo_unico||!secureEqual(incidence.codigo_unico,ownerCode))return false;
-      return (await run("UPDATE notification_subscriptions SET manual_consented_at=COALESCE(manual_consented_at,?),manual_policy_version=?,manual_cooldown_days=MAX(COALESCE(manual_cooldown_days,30),?) WHERE incidencia_id=? AND state='active' AND email_ciphertext IS NOT NULL",[clock(),MANUAL_POLICY,current.manualCooldownDays,incidenceId])).changes===1;
+      const existing=await get("SELECT manual_consented_at,manual_policy_version,manual_cooldown_days,manual_v7_cooldown_days FROM notification_subscriptions WHERE incidencia_id=? AND state='active' AND email_ciphertext IS NOT NULL",[incidenceId]);
+      if(!existing)return false;
+      // Existing consent cannot be converted to a shorter policy by a repeat grant.
+      if(existing.manual_consented_at!=null)return manualSnapshot(existing)!=null;
+      const days=Math.max(marker.days,current.manualCooldownDays);
+      return (await run("UPDATE notification_subscriptions SET manual_consented_at=?,manual_policy_version=?,manual_cooldown_days=?,manual_v7_cooldown_days=? WHERE incidencia_id=? AND state='active' AND email_ciphertext IS NOT NULL AND manual_consented_at IS NULL",[clock(),marker.version,Math.max(30,days),marker.version===MANUAL_POLICY_VERSION?days:null,incidenceId])).changes===1;
     });
   }
   async function cancel(token, choice='delete') {
@@ -211,7 +217,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
   // Private admin-only projection. Correlated job predicates hit the UNIQUE(subscription_id,kind) index.
   const adminFactsSQL=`SELECT i.id incidence_id,i.estado incident_state,s.id,s.state,s.email_ciphertext IS NOT NULL has_email,i.cierre_canal closure_channel,s.email_verified_at,
       (SELECT MAX(observed_at) FROM notification_observations WHERE incidencia_id=i.id) last_pending_observed,
-      s.created_at,s.stopped_reason,s.stopped_at,s.manual_consented_at,s.manual_policy_version,s.manual_cooldown_days,s.municipal_consented_at,
+      s.created_at,s.stopped_reason,s.stopped_at,s.manual_consented_at,s.manual_policy_version,s.manual_cooldown_days,s.manual_v7_cooldown_days,s.municipal_consented_at,
       h.state reminder_state,h.sent_at reminder_sent,h.claimed_at reminder_claimed,
       (SELECT MAX(sent_at) FROM notification_delivery_history WHERE subscription_id=s.id AND state='sent') last_sent_at,
       EXISTS(SELECT 1 FROM notification_jobs WHERE subscription_id=s.id AND kind='manual') has_manual,
@@ -225,16 +231,25 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     const rows=[];for(let n=0;n<ids.length;n+=250){const part=ids.slice(n,n+250);rows.push(...await all(`${adminFactsSQL} WHERE i.id IN (${part.map(()=>'?').join(',')})`,part));}
     return new Map(rows.map(row=>[row.incidence_id,row]));
   }
+  function manualSnapshot(row) {
+    if(!row||row.manual_consented_at==null)return null;
+    if(row.manual_policy_version===LEGACY_MANUAL_POLICY_VERSION)return Math.max(30,row.manual_cooldown_days||30);
+    if(row.manual_policy_version===MANUAL_POLICY_VERSION&&Number.isSafeInteger(row.manual_v7_cooldown_days)&&row.manual_v7_cooldown_days>=8&&row.manual_v7_cooldown_days<=365)return row.manual_v7_cooldown_days;
+    return null;
+  }
+  function manualCooldown(row,current) {
+    return Math.max(current.manualCooldownDays,manualSnapshot(row)??current.manualCooldownDays);
+  }
   function classifyManual(row,now,current,{queued=false}={}) {
     if(!row)return 'not-found';
     if(row.incident_state!=='activa')return 'not-open';
     if(!row.has_email)return 'no-contact';
     if(row.state!=='active')return 'not-active';
     if(!current.manualEnabled||current.manualDailyLimit===0)return 'manual-disabled';
-    if(row.manual_policy_version!==MANUAL_POLICY||row.manual_consented_at==null||row.manual_consented_at>now)return 'no-consent';
+    if(manualSnapshot(row)==null||row.manual_consented_at>now)return 'no-consent';
     if(!queued&&(row.has_manual||row.had_manual))return 'already-programmed';
     if(row.reminder_state!=='sent'||row.reminder_sent==null)return 'no-accepted-reminder';
-    if(now-Math.max(row.reminder_sent,row.reminder_claimed||0)<Math.max(current.manualCooldownDays,row.manual_cooldown_days||30)*DAY)return 'cooldown';
+    if(now-Math.max(row.reminder_sent,row.reminder_claimed||0)<manualCooldown(row,current)*DAY)return 'cooldown';
     if(row.in_flight||row.event_priority)return 'automatic-priority';
     return 'eligible';
   }
@@ -242,7 +257,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
     const hasEmail=Boolean(row?.has_email),reason=classifyManual(row,now,current);
     return {incidenceId,hasEmail,active:hasEmail&&row.state==='active',state:hasEmail?row.state:'none',
       stoppedReason:hasEmail?row.stopped_reason:null,stoppedAt:hasEmail?row.stopped_at:null,createdAt:hasEmail?row.created_at:null,
-      manualConsent:hasEmail&&row.manual_policy_version===MANUAL_POLICY&&row.manual_consented_at!=null,
+      manualConsent:hasEmail&&manualSnapshot(row)!=null,
       manualEligible:reason==='eligible',manualReason:reason,lastSentAt:hasEmail?row.last_sent_at:null};
   }
   async function adminSummary({incidenceId,adminId}={}) {
@@ -252,7 +267,7 @@ function createNotificationService({ dbPath, config, clock = () => Math.floor(Da
       // Private display-only projection: reflect the same effective cooldown and
       // receipt timestamp as classifyManual. This is a minimum date, not permission
       // to send; classification and the claim/queue guards remain authoritative.
-      result.manualCooldownDays=result.hasEmail?Math.max(current.manualCooldownDays,row.manual_cooldown_days||30):null;
+      result.manualCooldownDays=result.hasEmail?manualCooldown(row,current):null;
       result.manualEarliestAt=result.hasEmail&&row.reminder_state==='sent'&&row.reminder_sent!=null
         ?Math.max(row.reminder_sent,row.reminder_claimed||0)+result.manualCooldownDays*DAY:null;
       result.emailVerified=result.hasEmail&&row.email_verified_at!=null;

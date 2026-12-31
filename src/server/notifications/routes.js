@@ -2,7 +2,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const db = require('../config/database');
 const { getCachedAppSettings } = require('../admin/settings');
-const { readNotificationConfig, readNotificationPolicyFromDb, secureEqual, MANUAL_POLICY_VERSION, MUNICIPAL_POLICY_VERSION, NOTIFICATION_SETTING_KEYS } = require('./config');
+const { readNotificationConfig, readNotificationPolicyFromDb, secureEqual, parseManualConsentMarker, MUNICIPAL_POLICY_VERSION, NOTIFICATION_SETTING_KEYS } = require('./config');
 const { createNotificationService } = require('./service');
 let singleton;
 let listener;
@@ -44,7 +44,7 @@ function getNotificationService() {
 async function queueReportNotification({ incidenceId, email, ownerCode, requester, consentVersion, municipalConsentVersion }) {
   if (!getNotificationRuntimeConfig().enabled) return 'skipped';
   if (typeof email !== 'string' || !email.trim()) return 'skipped';
-  try { return await getNotificationService().subscribe({incidenceId,email,ownerCode,requester,consentVersion:consentVersion===MANUAL_POLICY_VERSION?consentVersion:undefined,municipalConsentVersion:municipalConsentVersion===MUNICIPAL_POLICY_VERSION?municipalConsentVersion:undefined}); }
+  try { return await getNotificationService().subscribe({incidenceId,email,ownerCode,requester,consentVersion:parseManualConsentMarker(consentVersion)?consentVersion:undefined,municipalConsentVersion:municipalConsentVersion===MUNICIPAL_POLICY_VERSION?municipalConsentVersion:undefined}); }
   catch (_) { return 'failed'; } // Never log address, token, body or SQL error values.
 }
 function publicRoutes() {
@@ -79,7 +79,7 @@ function publicRoutes() {
   router.post('/consentir-adicional',async(req,res)=>{
     // No implicit consent from an old UI or from just having an author email on file.
     const {incidenciaId,codigoUnico,consent,policyVersion}=req.body||{};
-    if(!['number','string'].includes(typeof incidenciaId)||!/^\d+$/.test(String(incidenciaId))||!Number.isSafeInteger(Number(incidenciaId))||Number(incidenciaId)<1||typeof codigoUnico!=='string'||!codigoUnico||codigoUnico.length>256||consent!==true||policyVersion!==MANUAL_POLICY_VERSION)return res.status(400).json({ok:false});
+    if(!['number','string'].includes(typeof incidenciaId)||!/^\d+$/.test(String(incidenciaId))||!Number.isSafeInteger(Number(incidenciaId))||Number(incidenciaId)<1||typeof codigoUnico!=='string'||!codigoUnico||codigoUnico.length>256||consent!==true||!parseManualConsentMarker(policyVersion))return res.status(400).json({ok:false});
     if(!getNotificationRuntimeConfig().manualEnabled)return res.status(404).json({ok:false});
     try {
       const granted=await getNotificationService().enableManualConsent({incidenceId:Number(incidenciaId),ownerCode:codigoUnico,consent:true,policyVersion});

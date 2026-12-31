@@ -1,0 +1,1 @@
+ALTER TABLE notification_subscriptions ADD COLUMN manual_v7_cooldown_days INTEGER CHECK(manual_v7_cooldown_days IS NULL OR (typeof(manual_v7_cooldown_days)='integer' AND manual_v7_cooldown_days BETWEEN 8 AND 365));

@@ -5,6 +5,7 @@ function buildDefaults() {
     NOTIFICATIONS_ENABLED: false,
     NOTIFICATIONS_MANUAL_ENABLED: false,
     NOTIFICATIONS_MANUAL_CONSENT_VERSION: '',
+    NOTIFICATIONS_MANUAL_COOLDOWN_DAYS: '',
     NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED: false,
     NOTIFICATIONS_MUNICIPAL_CONSENT_VERSION: '',
     NOTIFICATIONS_PRIVACY_CONTROLLER: '',
@@ -72,4 +73,19 @@ export async function loadRuntimeConfig() {
 export function getRuntimeConfig() {
   if (!runtimeConfig) runtimeConfig = buildDefaults()
   return runtimeConfig
+}
+
+// Freeze the exact consent terms used by the current form/dialog. A stale
+// client submits its displayed marker, never a newly refreshed shorter period.
+export function manualConsentSnapshot(config) {
+  if (![true, 'true'].includes(config?.NOTIFICATIONS_ENABLED) ||
+      ![true, 'true'].includes(config?.NOTIFICATIONS_MANUAL_ENABLED)) return null
+  const version = config.NOTIFICATIONS_MANUAL_CONSENT_VERSION
+  if (version === 'v5-manual-extra') return Object.freeze({ version, days: 30 })
+  const match = typeof version === 'string' && /^v7-manual-extra:([1-9][0-9]{0,2})$/.exec(version)
+  if (!match) return null
+  const days = Number(match[1])
+  if (!Number.isSafeInteger(days) || days < 8 || days > 365 ||
+      config.NOTIFICATIONS_MANUAL_COOLDOWN_DAYS !== match[1]) return null
+  return Object.freeze({ version, days })
 }

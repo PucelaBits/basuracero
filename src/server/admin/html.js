@@ -6120,12 +6120,12 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken, notific
             </div>
             <div>
               <h3>Recordatorio adicional</h3>
-              <p class="small">Solo para incidencias abiertas con consentimiento específico. Es único y se programa desde el listado; no modifica los avisos ya autorizados.</p>
+              <p class="small">Solo para incidencias abiertas con permiso. Se programa una vez. Los plazos ya autorizados no se acortan.</p>
             </div>
             <div class="settings-fields">
               ${selectField('NOTIFICATIONS_MANUAL_ENABLED','Permitir programar un recordatorio adicional',[['false','No'],['true','Sí']])}
-              <label>Días mínimos desde el recordatorio anterior
-                <input name="NOTIFICATIONS_MANUAL_COOLDOWN_DAYS" type="number" inputmode="numeric" min="30" max="365" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_COOLDOWN_DAYS)}" required>
+              <label>Días mínimos tras el primer recordatorio
+                <input name="NOTIFICATIONS_MANUAL_COOLDOWN_DAYS" type="number" inputmode="numeric" min="8" max="365" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_COOLDOWN_DAYS)}" required>
               </label>
               <label>Máximo de recordatorios adicionales por día
                 <input name="NOTIFICATIONS_MANUAL_DAILY_LIMIT" type="number" inputmode="numeric" min="1" max="10" value="${escapeAttr(settings.NOTIFICATIONS_MANUAL_DAILY_LIMIT)}" required>
