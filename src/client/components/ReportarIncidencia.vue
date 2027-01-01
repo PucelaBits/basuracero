@@ -253,7 +253,7 @@
                 <template v-slot:prepend><v-icon>mdi-email-outline</v-icon></template>
               </v-text-field>
               <p class="text-caption text-medium-emphasis ml-10 mb-2" style="line-height: 1.4;">
-                Recibe avisos sobre tu incidencia.
+                Te avisamos si alguien da tu incidencia por resuelta y te recordamos revisarla.
                 {{ ' ' }}<a ref="enlacePrivacidad" href="#privacidad-correo" @click.prevent="abrirPrivacidad"
                    style="color: rgb(var(--v-theme-primary)); text-decoration: underline;">Cómo usamos tu correo</a>
               </p>
