@@ -91,18 +91,12 @@ function eliminarImagenesAsociadas(id, db) {
 }
 
 function eliminarRegistrosRelacionados(id, db) {
-  return new Promise((resolve, reject) => {
-    db.run('DELETE FROM reportes_solucion WHERE incidencia_id = ?', [id], (err) => {
-      if (err) return reject(err);
-      db.run('DELETE FROM reportes_inadecuado WHERE incidencia_id = ?', [id], (err) => {
-        if (err) return reject(err);
-        db.run('DELETE FROM external_report_events WHERE incidencia_id = ?', [id], (externalErr) => {
-          if (externalErr) return reject(externalErr);
-          resolve();
-        });
-      });
-    });
-  });
+  const tables = ['reportes_solucion', 'reportes_solucion_historicos', 'rondas_cerradas',
+    'reportes_inadecuado', 'external_report_events'];
+  return tables.reduce((chain, table) => chain.then(() => new Promise((resolve, reject) => {
+    // All identifiers come from the fixed internal allowlist above.
+    db.run(`DELETE FROM ${table} WHERE incidencia_id = ?`, [id], err => err ? reject(err) : resolve());
+  })), Promise.resolve());
 }
 
 function eliminarIncidenciaFinal(id, db) {

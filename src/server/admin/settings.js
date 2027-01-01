@@ -85,7 +85,7 @@ const SETTING_DEFINITIONS = {
 };
 
 const SETTING_SECTIONS = {
-  notifications: NOTIFICATION_SETTING_KEYS,
+  notifications: NOTIFICATION_SETTING_KEYS.filter(key => key !== 'NOTIFICATIONS_REOPEN_EMAIL_ENABLED'),
   identity: [
     'APP_NAME', 'APP_SUBTITLE', 'APP_DESCRIPTION', 'APP_LOGO_PATH', 'APP_FAVICON_PATH', 'APP_SOCIAL_IMAGE_PATH',
     'APP_PRIMARY_COLOR', 'APP_SECONDARY_COLOR', 'APP_BACKGROUND_COLOR', 'APP_SUCCESS_COLOR',
@@ -97,7 +97,7 @@ const SETTING_SECTIONS = {
     'MAPA_CENTRO_LAT', 'MAPA_CENTRO_LON', 'MAPA_ZOOM_INICIAL',
     'SEARCH_REGION_LIMIT_ENABLED', 'SEARCH_REGION_QUERY', 'DISTANCIA_MAXIMA_CERCANAS'
   ],
-  resolution: ['REPORTES_PARA_SOLUCIONAR', 'DIAS_PARA_CONSIDERAR_ANTIGUA', 'REPORTES_PARA_SOLUCIONAR_ANTIGUA'],
+  resolution: ['REPORTES_PARA_SOLUCIONAR', 'DIAS_PARA_CONSIDERAR_ANTIGUA', 'REPORTES_PARA_SOLUCIONAR_ANTIGUA', 'NOTIFICATIONS_REOPEN_EMAIL_ENABLED'],
   whatsapp: [
     'WHATSAPP_SHARE_ENABLED', 'WHATSAPP_SHARE_PHONE', 'WHATSAPP_SHARE_RECIPIENT_NAME', 'WHATSAPP_REQUIRE_ACTIVATION',
     'WHATSAPP_SHARE_BUTTON_TEXT', 'WHATSAPP_SHARE_REPORT_COUNT_TEXT_SINGULAR',
@@ -290,7 +290,7 @@ async function updateAppSettings(input, actingAdminId, { keys = Object.keys(SETT
   for (const key of allowedKeys) {
     const rawValue = input[key];
     // Older admin forms did not include this optional copy field. Do not clear a saved value silently.
-    if(key==='WHATSAPP_SHARE_DIALOG_FINAL_STEP'&&!Object.prototype.hasOwnProperty.call(input,key))continue;
+    if(['WHATSAPP_SHARE_DIALOG_FINAL_STEP','NOTIFICATIONS_REOPEN_EMAIL_ENABLED'].includes(key)&&!Object.prototype.hasOwnProperty.call(input,key))continue;
     next[key] = SETTING_DEFINITIONS[key].sensitive && !String(rawValue || '').trim()
       ? before[key]
       : validateValue(key, rawValue);

@@ -10,6 +10,11 @@ for (const [i,input] of $input.all().entries()) {
   for(const row of items){
     if(!Number.isFinite(row.consentedAt)||row.consentedAt>now||row.ownerClosed)continue;
     const jobs=row.jobs||{};
+    // A reopening opted into only one further closure, never a new ordinary cycle.
+    if(Object.prototype.hasOwnProperty.call(row,'followupRound')){
+      if(Number.isSafeInteger(row.followupRound)&&row.followupRound>=2&&row.state==='solucionada'&&(!jobs.closure||jobs.closure==='pending'))automatic.push({json:{subscriptionId:row.subscriptionId,kind:'closure',round:row.followupRound},pairedItem:{item:i}});
+      continue;
+    }
     let kind;
     if(row.state==='solucionada'&&(!jobs.closure||jobs.closure==='pending'))kind='closure';
     else if(row.state==='activa'&&row.firstNeighborVoteId&&(!jobs.event||jobs.event==='pending'))kind='event';

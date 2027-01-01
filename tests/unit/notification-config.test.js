@@ -23,3 +23,11 @@ test('manual v7 minimum eight days and exact consent marker parser',()=>{
  for(const value of ['v7-manual-extra','v7-manual-extra:7','v7-manual-extra:08','v7-manual-extra:366','v7-manual-extra:8.0','v7-manual-extra:8\n','v7-manual-extra:8 ',{},null])expect(parseManualConsentMarker(value)).toBeNull();
  expect(parseManualConsentMarker('v7-manual-extra:365')).toEqual({version:'v7-manual-extra',days:365});
 });
+
+test('email reopening defaults off, requires overall notification readiness and stored explicit switch',()=>{
+ expect(readNotificationConfig(env).reopenEmailEnabled).toBe(false);
+ expect(readNotificationConfig(env,{NOTIFICATIONS_REOPEN_EMAIL_ENABLED:'true'}).reopenEmailEnabled).toBe(true);
+ expect(readNotificationConfig({...env,NOTIFICATIONS_REOPEN_EMAIL_ENABLED:'true'},{NOTIFICATIONS_REOPEN_EMAIL_ENABLED:'false'}).reopenEmailEnabled).toBe(false);
+ expect(readNotificationConfig(env,{NOTIFICATIONS_ENABLED:'false',NOTIFICATIONS_REOPEN_EMAIL_ENABLED:'true'}).reopenEmailEnabled).toBe(false);
+ expect(readNotificationConfig(env,{NOTIFICATIONS_REOPEN_EMAIL_ENABLED:'invalid'}).reopenEmailEnabled).toBe(false);
+});

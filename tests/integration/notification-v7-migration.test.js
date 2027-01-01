@@ -19,7 +19,7 @@ beforeAll(async()=>{
  }
 });
 afterAll(async()=>{if(db)await new Promise(resolve=>db.close(resolve));if(dir)fs.rmSync(dir,{recursive:true,force:true});delete process.env.SQLITE_DB_PATH;delete process.env.UPLOADS_DIR;});
-test('schema35 upgrade is additive, exact old rows and jobs; schema37 repeat and rollback-compatible guard',async()=>{
+test('schema35 upgrade is additive, exact old rows and jobs; schema40 repeat and rollback-compatible guard',async()=>{
  await sql.run("INSERT INTO incidencias(id,tipo_id,descripcion,nombre,estado,latitud,longitud) VALUES(1,1,'Ficticia','Prueba','activa',41.65,-4.73),(2,1,'Ficticia 2','Prueba','activa',41.65,-4.73)");
  for(const [id,days] of [[1,30],[2,null]]){
    await sql.run(`INSERT INTO notification_subscriptions(id,incidencia_id,email_ciphertext,email_fingerprint,requester_fingerprint,created_at,consented_at,reminder_at,policy_version,manual_consented_at,manual_policy_version,manual_cooldown_days)
@@ -30,8 +30,9 @@ test('schema35 upgrade is additive, exact old rows and jobs; schema37 repeat and
  const before=await sql.all('SELECT * FROM notification_subscriptions ORDER BY id'), jobs=await sql.all('SELECT * FROM notification_jobs'),history=await sql.all('SELECT * FROM notification_delivery_history');
  expect((await sql.get('SELECT COUNT(*) n FROM schema_migrations')).n).toBe(35);
  const results=await runner.runMigrations({logger:{log(){}}});
- expect(results.filter(x=>x.status==='applied')).toHaveLength(2);
- expect((await sql.get('SELECT COUNT(*) n FROM schema_migrations')).n).toBe(37);
+ expect(results.filter(x=>x.status==='applied')).toHaveLength(4);
+ expect(results.find(x=>x.file==='20270102_03_resolution_round.sql')?.status).toBe('already-applied');
+ expect((await sql.get('SELECT COUNT(*) n FROM schema_migrations')).n).toBe(40);
  const after=await sql.all('SELECT * FROM notification_subscriptions ORDER BY id');
  expect(after.map(({manual_v7_cooldown_days:_manual_v7_cooldown_days,...row})=>row)).toEqual(before);
  expect(after.every(row=>row.manual_v7_cooldown_days===null)).toBe(true);

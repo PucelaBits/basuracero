@@ -148,6 +148,7 @@ async function main() {
         i.id,
         i.descripcion,
         i.fecha,
+        i.ronda_resolucion,
         t.nombre as tipo,
         COUNT(rs.id) as votos_solucion
       FROM incidencias i
@@ -226,7 +227,8 @@ async function main() {
     const updateQuery = `
       UPDATE incidencias 
       SET estado = 'solucionada', fecha_solucion = datetime('now', 'localtime'), cierre_origen = 'admin'
-      WHERE id = ? AND estado = 'activa'
+      WHERE id = ? AND estado = 'activa' AND ronda_resolucion = ? AND fecha <= ?
+        AND (SELECT COUNT(*) FROM reportes_solucion WHERE incidencia_id = incidencias.id) >= ?
     `;
 
     let procesadas = 0;
@@ -235,7 +237,7 @@ async function main() {
     for (const inc of incidencias) {
       try {
         const changed = await new Promise((resolve, reject) => {
-          db.run(updateQuery, [inc.id], function(err) {
+          db.run(updateQuery, [inc.id,inc.ronda_resolucion,fechaLimiteString,options.votos], function(err) {
             if (err) reject(err);
             else resolve(this.changes);
           });

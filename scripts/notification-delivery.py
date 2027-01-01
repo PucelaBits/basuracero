@@ -98,6 +98,12 @@ def tick(api, transport=send):
             if item.get('ownerClosed'):
                 continue
             jobs = item.get('jobs', {})
+            if 'followupRound' in item:
+                round_number = item['followupRound']
+                if type(round_number) is int and round_number >= 2 and item.get('state') == 'solucionada' and jobs.get('closure') in (None, 'pending'):
+                    if deliver(api, {'subscriptionId': item['subscriptionId'], 'kind': 'closure', 'round': round_number}, transport):
+                        delivered += 1
+                continue  # never restart ordinary reminders for a reopened contact
             municipal = item.get('state') == 'activa' and item.get('municipalEligible') is True and jobs.get('municipal') in (None, 'pending')
             if item.get('manualEligible') is True and jobs.get('manual') == 'pending' and not municipal:
                 manual_ids.append((item.get('manualOrder', 250), item['subscriptionId']))

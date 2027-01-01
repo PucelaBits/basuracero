@@ -58,6 +58,26 @@ class TransportTest(unittest.TestCase):
         worker.tick(api, lambda _job: 'accepted')
         self.assertEqual([(obj['subscriptionId'],obj['kind']) for route,obj in api.calls if route=='claim'], [('event','event'),('closure','closure'),('first-manual','manual'),('later-manual','manual')])
 
+    def test_reopened_followup_one_closure_with_exact_round(self):
+        class Mixed(FakeApi):
+            def request(self, route, body=None):
+                if route.startswith('candidates?'):
+                    self.calls.append((route, body))
+                    common={'state':'solucionada','firstNeighborVoteId':7,'reminderAt':1,'manualEligible':True,'municipalEligible':True,'jobs':{}}
+                    return {'now':8,'nextCursor':None,'items':[
+                        dict(common,subscriptionId='round2',followupRound=2),
+                        dict(common,subscriptionId='round3',followupRound=3,jobs={'closure':'pending'}),
+                        dict(common,subscriptionId='already',followupRound=2,jobs={'closure':'sent'}),
+                        dict(common,subscriptionId='open',followupRound=2,state='activa'),
+                        dict(common,subscriptionId='invalid',followupRound=True),
+                        dict(common,subscriptionId='legacy')]}
+                return super().request(route,body)
+        api=Mixed(); worker.tick(api, lambda _job:'accepted')
+        self.assertEqual([body for route,body in api.calls if route=='claim'],[
+            {'subscriptionId':'round2','kind':'closure','round':2},
+            {'subscriptionId':'round3','kind':'closure','round':3},
+            {'subscriptionId':'legacy','kind':'closure'}])
+
     def test_exception_is_ambiguous_never_retried_by_transport(self):
         api = FakeApi()
         def fail(_job):

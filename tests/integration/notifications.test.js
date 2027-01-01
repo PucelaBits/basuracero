@@ -19,11 +19,11 @@ async function subscribed({id=1,email='vecina@example.invalid',ownerCode='owner'
 }
 beforeEach(async()=>{
  dir=fs.mkdtempSync(path.join(os.tmpdir(),'bc-notification-test-'));dbPath=path.join(dir,'test.sqlite');db=new sqlite3.Database(dbPath);
- await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,fecha_solucion DATETIME,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE external_report_events(id INTEGER PRIMARY KEY,incidencia_id INTEGER,channel TEXT);CREATE TABLE external_report_imports(id INTEGER PRIMARY KEY,incidencia_id INTEGER,channel TEXT,total INTEGER);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
+ await exec(`PRAGMA foreign_keys=ON;CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY,nombre TEXT);INSERT INTO tipos_incidencias VALUES(1,'Basura u objetos abandonados');CREATE TABLE incidencias(id INTEGER PRIMARY KEY,estado TEXT,codigo_unico TEXT,cierre_origen TEXT,fecha_solucion DATETIME,fecha_spam DATETIME,tipo_id INTEGER DEFAULT 1,nombre TEXT DEFAULT 'María',direccion_json TEXT);CREATE TABLE imagenes_incidencias(id INTEGER PRIMARY KEY,incidencia_id INTEGER,ruta_imagen TEXT);CREATE TABLE external_report_events(id INTEGER PRIMARY KEY,incidencia_id INTEGER,channel TEXT);CREATE TABLE external_report_imports(id INTEGER PRIMARY KEY,incidencia_id INTEGER,channel TEXT,total INTEGER);CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,es_autor INTEGER,ip TEXT,fecha DATETIME,usuario TEXT); INSERT INTO incidencias(id,estado,codigo_unico,cierre_origen) VALUES(1,'activa','owner',NULL),(2,'activa','other',NULL),(3,'activa','three',NULL),(4,'activa','four',NULL);`);
  const migrations=path.join(__dirname,'../../src/server/migrations');
  await exec(fs.readFileSync(path.join(migrations,'20261229_add_notifications.sql'),'utf8'));
- for(const name of fs.readdirSync(migrations).filter(name=>/^202612(?:30|31)_\d+_notification.*\.sql$/.test(name)||/^20270101_notification_municipal_.*\.sql$/.test(name)||/^20270102_\d+_notification_manual_v7_.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
- await exec("CREATE TABLE activity_log(id INTEGER PRIMARY KEY,event_type TEXT,event_group TEXT,actor_type TEXT,incidencia_id INTEGER,created_at DATETIME);CREATE TABLE admin_audit_log(id INTEGER PRIMARY KEY,admin_user_id INTEGER,actor_role TEXT,action TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT,created_at DATETIME);CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
+ for(const name of fs.readdirSync(migrations).filter(name=>/^202612(?:30|31)_\d+_notification.*\.sql$/.test(name)||/^20270101_notification_municipal_.*\.sql$/.test(name)||/^20270102_\d+_notification_manual_v7_.*\.sql$/.test(name)||/^20270102_0[345]_.*\.sql$/.test(name)).sort())await exec(fs.readFileSync(path.join(migrations,name),'utf8'));
+ await exec("CREATE TABLE activity_log(id INTEGER PRIMARY KEY,event_type TEXT,event_group TEXT,actor_type TEXT,incidencia_id INTEGER,created_at DATETIME,metadata_json TEXT);CREATE TABLE admin_audit_log(id INTEGER PRIMARY KEY,admin_user_id INTEGER,actor_role TEXT,action TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT,created_at DATETIME);CREATE TABLE admin_users(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);INSERT INTO admin_users VALUES(1,'administrator',1),(2,'moderator',1),(3,'administrator',0);");
  now=1000000000;const uploadsDir=path.join(dir,'uploads');fs.mkdirSync(uploadsDir);runtimePolicy={...config,uploadsDir,manualEnabled:false};service=createNotificationService({dbPath,config:{...config,uploadsDir},clock:()=>now,readPolicy:async()=>runtimePolicy});
 });
 afterEach(async()=>{await service.close();await new Promise(r=>db.close(r));});
@@ -517,4 +517,134 @@ test('v7 clearing guard fails closed on email change and erasure; legacy rollbac
  expect(await consentRow(2)).toMatchObject({manual_policy_version:V5,manual_cooldown_days:60,manual_v7_cooldown_days:null});
  expect(await summary(2)).toMatchObject({manualCooldownDays:60});
  await service.adminErase({incidenceId:1,adminId:1});expect(await consentRow(1)).toMatchObject({manual_policy_version:null,manual_v7_cooldown_days:null});
+});
+
+async function communityClosure(item,id=1,closedAt='2027-01-01 12:00:00') {
+ await vote(id);await vote(id);await vote(id);
+ await run("UPDATE incidencias SET estado='solucionada',cierre_origen='votos',fecha_solucion=? WHERE id=?",[closedAt,id]);
+ const job=await claimClosure(item);expect(job?.kind).toBe('closure');return job;
+}
+const reopen=(token,followup=false)=>service.respond({token,choice:'no',intent:'reopen',followup});
+test('new exact community closure token reopens atomically once; no consent means no another mail',async()=>{
+ runtimePolicy.reopenEmailEnabled=true;
+ const item=await subscribed();const job=await communityClosure(item),t=actionToken(job.text);
+ expect(job.text).toContain('No, reabrir incidencia:');expect(job.html).toContain('No, reabrir incidencia');
+ await ack(job);
+ expect(await service.preview({token:t})).toMatchObject({state:'solucionada',usedChoice:null,canReopen:true});
+ expect((await get('SELECT email_verified_at FROM notification_subscriptions')).email_verified_at).toBeNull();
+ const other=createNotificationService({dbPath,config,clock:()=>now,readPolicy:async()=>runtimePolicy});
+ try{
+   const [first,again]=await Promise.all([reopen(t),other.respond({token:t,choice:'no',intent:'reopen',followup:false})]);
+   expect([first.replayed,again.replayed].sort()).toEqual([false,true]);
+   for(const r of [first,again])expect(r).toMatchObject({ok:true,state:'activa',reopened:true,followup:false,newRound:2,archivedVotes:3});
+ }finally{await other.close();}
+ expect(await get("SELECT estado,ronda_resolucion,fecha_solucion,cierre_origen FROM incidencias WHERE id=1")).toEqual({estado:'activa',ronda_resolucion:2,fecha_solucion:null,cierre_origen:null});
+ expect(await get('SELECT COUNT(*) n FROM reportes_solucion')).toEqual({n:0});
+ expect(await get('SELECT COUNT(*) n FROM reportes_solucion_historicos')).toEqual({n:3});
+ expect(await get('SELECT COUNT(*) n FROM notification_observations')).toEqual({n:1});
+ expect(await get("SELECT COUNT(*) n FROM activity_log WHERE event_type='incidencia_reabierta_por_correo'")).toEqual({n:1});
+ expect(await get('SELECT COUNT(*) n FROM notification_reopen_followups')).toEqual({n:0});
+ expect(await get('SELECT state,stopped_reason,email_verified_at FROM notification_subscriptions')).toEqual({state:'retained',stopped_reason:'closed',email_verified_at:now});
+ expect(await reopen(t,true)).toBeNull();expect(await service.respond({token:t,choice:'si'})).toBeNull();
+ expect(await service.preview({token:t})).toMatchObject({usedChoice:'no',reopened:true,followup:false,newRound:2,canReopen:false});
+ expect((await service.candidates()).items).toEqual([]);
+ await run("UPDATE incidencias SET estado='solucionada',fecha_solucion='2027-01-02 12:00:00',cierre_origen='votos' WHERE id=1");
+ expect((await service.candidates()).items).toEqual([]);expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})).toBeNull();
+});
+test('explicit consent adds only one scoped followup closure per round, retained history, dedupe and budget',async()=>{
+ runtimePolicy.reopenEmailEnabled=true;
+ const item=await subscribed();const j=await communityClosure(item);await ack(j);
+ const oldHistory=await get("SELECT * FROM notification_delivery_history WHERE kind='closure'");
+ const t=actionToken(j.text);expect(await reopen(t,true)).toMatchObject({reopened:true,followup:true,newRound:2});
+ expect((await summary(1)).followupPending).toBe(true);expect((await service.adminListSummaries({incidenceIds:[1],adminId:1}))[1]).toMatchObject({followupPending:true,followupEnabled:true});
+ now+=8*DAY;expect((await service.candidates()).items).toEqual([]);
+ expect(await service.claim({kind:'reminder',subscriptionId:item.subscriptionId})).toBeNull();
+ await vote(1);await vote(1);await vote(1);await run("UPDATE incidencias SET estado='solucionada',fecha_solucion='2027-01-09 12:00:00',cierre_origen='votos' WHERE id=1");
+ const candidate=(await service.candidates()).items[0];expect(candidate).toMatchObject({subscriptionId:item.subscriptionId,state:'solucionada',followupRound:2,jobs:{closure:'pending'},consentedAt:(await get('SELECT consented_at FROM notification_reopen_followups WHERE round=2')).consented_at});
+ expect(candidate.manualEligible).toBe(false);expect(candidate.municipalEligible).toBe(false);
+ expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId})).toBeNull();
+ expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:1})).toBeNull();
+ expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:'2'})).toBeNull();
+ const [a,b]=await Promise.all([service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2}),service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})]);
+ expect([a,b].filter(Boolean)).toHaveLength(1);const closure=a||b;expect(closure.kind).toBe('closure');
+ await ack(closure);await ack(closure);
+ expect(await get('SELECT * FROM notification_delivery_history WHERE kind=\'closure\'')).toEqual(oldHistory);
+ expect((await summary(1)).history).toEqual(expect.arrayContaining([expect.objectContaining({kind:'closure',state:'sent',round:2})]));
+ expect((await summary(1)).followupPending).toBe(false);expect((await summary(1)).lastSentAt).toBe(now);
+ expect((await service.candidates()).items).toEqual([]);expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})).toBeNull();
+ const t2=actionToken(closure.text);expect(await service.preview({token:t2})).toMatchObject({canReopen:true});
+ expect(await reopen(t2,false)).toMatchObject({reopened:true,newRound:3,archivedVotes:3,followup:false});
+ expect(await get('SELECT COUNT(*) n FROM notification_reopen_followups')).toEqual({n:1});
+ expect(await get('SELECT COUNT(*) n FROM reportes_solucion_historicos')).toEqual({n:6});
+});
+test('legacy/ordinary/admin/expired closure tokens cannot acquire reopen privileges',async()=>{
+ const legacy=await subscribed();const j=await communityClosure(legacy),t=actionToken(j.text);await ack(j);
+ runtimePolicy.reopenEmailEnabled=true;
+ expect(await service.preview({token:t})).toMatchObject({canReopen:false});
+ expect(await reopen(t,true)).toBeNull();
+ expect(await service.respond({token:t,choice:'no'})).toMatchObject({state:'solucionada',choice:'no'});
+ const admin=await subscribed({id:2,ownerCode:'other',email:'admin@example.invalid'});
+ await run("UPDATE incidencias SET estado='solucionada',fecha_solucion='2027-01-01',cierre_origen='admin' WHERE id=2");
+ const aj=await claimClosure(admin),at=actionToken(aj.text);await ack(aj);
+ expect(await service.preview({token:at})).toMatchObject({canReopen:false});expect(await reopen(at,true)).toBeNull();
+ const fresh=await subscribed({id:3,ownerCode:'three',email:'expired@example.invalid'});
+ const fj=await communityClosure(fresh,3),ft=actionToken(fj.text);await ack(fj);
+ expect(await service.preview({token:ft})).toMatchObject({canReopen:true});
+ runtimePolicy.reopenEmailEnabled=false;expect(await reopen(ft,true)).toBeNull();
+ runtimePolicy.reopenEmailEnabled=true;now+=7*DAY;expect(await reopen(ft,true)).toBeNull();expect(await service.preview({token:ft})).toBeNull();
+});
+test('wrong intent/old event/no opt-out, stale closure and admin round change are fail-closed',async()=>{
+ runtimePolicy.reopenEmailEnabled=true;
+ const item=await subscribed();const evId=await vote(1);const event=await claimEvent(item,evId);await ack(event);
+ const et=actionToken(event.text);
+ const j=await communityClosure(item);await ack(j);const t=actionToken(j.text);
+ expect(await reopen(et,true)).toBeNull();
+ expect(await service.respond({token:t,choice:'si',intent:'reopen',followup:true})).toBeNull();
+ expect(await service.respond({token:t,choice:'no',intent:'reopen',followup:'true'})).toBeNull();
+ expect(await service.respond({token:t,choice:'no',followup:true})).toBeNull();
+ await run("UPDATE incidencias SET cierre_origen='admin' WHERE id=1");
+ expect(await reopen(t,true)).toBeNull();
+ await run("UPDATE incidencias SET cierre_origen='votos',fecha_solucion='2027-01-01 12:01:00' WHERE id=1");
+ expect(await reopen(t,true)).toBeNull();
+ // A new round revokes previous unresolved capability even if state unchanged.
+ await run('UPDATE incidencias SET ronda_resolucion=2 WHERE id=1');
+ expect(await service.preview({token:t})).toBeNull();expect(await reopen(t,true)).toBeNull();
+});
+test('retained followup opt-out, erasure, spam and late ack stop further sends',async()=>{
+ runtimePolicy.reopenEmailEnabled=true;
+ const item=await subscribed();const j=await communityClosure(item),t=actionToken(j.text);await ack(j);await reopen(t,true);
+ expect(await service.cancel(token(j.text),'stop')).toBe(true);
+ expect(await get('SELECT state FROM notification_reopen_followups')).toEqual({state:'skipped'});
+ expect(await service.preview({token:t})).toBeNull();
+ expect((await summary(1)).followupPending).toBe(false);
+ const b=await subscribed({id:2,ownerCode:'other',email:'other@example.invalid'});const bj=await communityClosure(b,2),bt=actionToken(bj.text);await ack(bj);await reopen(bt,true);
+ expect(await service.adminErase({incidenceId:2,adminId:1})).toMatchObject({ok:true});
+ expect(await get('SELECT COUNT(*) n FROM notification_reopen_followups WHERE incidencia_id=2')).toEqual({n:0});
+ const c=await subscribed({id:3,ownerCode:'three',email:'spam@example.invalid'});const cj=await communityClosure(c,3),ct=actionToken(cj.text);await ack(cj);await reopen(ct,true);
+ now+=DAY*2;await run("UPDATE incidencias SET estado='solucionada',fecha_solucion='2027-01-03',cierre_origen='votos' WHERE id=3");
+ const future=await service.claim({kind:'closure',subscriptionId:c.subscriptionId,round:2});expect(future?.kind).toBe('closure');
+ await run("UPDATE incidencias SET estado='spam' WHERE id=3");await ack(future);
+ expect(await get('SELECT state FROM notification_reopen_followups WHERE incidencia_id=3')).toEqual({state:'unknown'});
+ expect(await service.preview({token:actionToken(future.text)})).toBeNull();expect((await service.candidates()).items).toEqual([]);
+});
+test('followup respects existing recipient/global delivery budgets, pause and retained admin stop',async()=>{
+ runtimePolicy.reopenEmailEnabled=true;
+ const item=await subscribed();const j=await communityClosure(item),t=actionToken(j.text);await ack(j);await reopen(t,true);
+ now+=2*DAY;
+ await run("UPDATE incidencias SET estado='solucionada',fecha_solucion='2027-01-03',cierre_origen='votos' WHERE id=1");
+ const fp=(await get('SELECT email_fingerprint FROM notification_subscriptions WHERE id=?',[item.subscriptionId])).email_fingerprint;
+ await run('INSERT INTO notification_send_limits(email_fingerprint,hour_bucket,claims,manual_claims) VALUES(?,?,3,0)',[fp,Math.floor(now/3600)]);
+ expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})).toBeNull();
+ expect(await get('SELECT state,attempts FROM notification_reopen_followups')).toEqual({state:'pending',attempts:0});
+ await run('DELETE FROM notification_send_limits WHERE email_fingerprint=?',[fp]);
+ await run("INSERT INTO notification_send_limits(email_fingerprint,hour_bucket,claims,manual_claims) VALUES('fixture-global',?,200,0)",[Math.floor(now/3600)]);
+ expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})).toBeNull();
+ now+=2*DAY;runtimePolicy.reopenEmailEnabled=false;
+ expect((await summary(1))).toMatchObject({followupPending:true,followupEnabled:false});expect((await service.adminListSummaries({incidenceIds:[1],adminId:1}))[1]).toMatchObject({followupPending:true,followupEnabled:false});
+ expect((await service.candidates()).items).toEqual([]);expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})).toBeNull();
+ runtimePolicy.reopenEmailEnabled=true;
+ expect((await service.candidates()).items[0]).toMatchObject({followupRound:2});
+ expect(await service.preview({token:t})).toBeNull();expect(await reopen(t,true)).toBeNull(); // old receipt not usable once closed again
+ expect(await service.adminStop({incidenceId:1,adminId:1})).toMatchObject({ok:true});
+ expect(await get('SELECT state FROM notification_reopen_followups')).toEqual({state:'skipped'});expect(await service.claim({kind:'closure',subscriptionId:item.subscriptionId,round:2})).toBeNull();
 });

@@ -55,7 +55,7 @@ function publicRoutes() {
   router.use((req,res,next)=>req.method!=='POST'?next():(req.path.endsWith('/preview')?previewLimiter:mutationLimiter)(req,res,next));
   router.post('/comprobar',async(req,res)=>{
     if(getNotificationRuntimeConfig().key.length!==32)return res.status(404).json({ok:false});
-    try {const result=await getNotificationService().respond({token:req.body?.token,choice:req.body?.choice});return res.status(result?200:410).json(result||{ok:false});}
+    try {const result=await getNotificationService().respond({token:req.body?.token,choice:req.body?.choice,intent:req.body?.intent,followup:req.body?.followup});return res.status(result?200:410).json(result||{ok:false});}
     catch(_){return res.status(503).json({ok:false});}
   });
   const scoped=fn=>async(req,res)=>{

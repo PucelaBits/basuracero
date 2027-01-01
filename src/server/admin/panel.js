@@ -8,7 +8,8 @@ const multer = require('multer');
 const sharp = require('sharp');
 const net = require('net');
 const geoip = require('geoip-country');
-const { all, get, run } = require('../utils/dbAsync');
+const { all, get, run, db } = require('../utils/dbAsync');
+const { withResolutionTransaction } = require('../utils/resolutionRound');
 const {
   PASSWORD_MIN_LENGTH,
   addIncidenciaImage,
@@ -1265,22 +1266,17 @@ function createAdminAuthRouter(logger = console, { baseUrl } = {}) {
         }
       }
 
-      await run('BEGIN');
-      try {
+      await withResolutionTransaction(db.dbPath, async (transaction) => {
         for (const incidenciaId of selectedIds) {
           if (bulkAction === 'clearSolutionReports') {
-            await clearSolutionReports(incidenciaId, req.currentAdmin.id);
+            await clearSolutionReports(incidenciaId, req.currentAdmin.id, transaction);
           } else if (bulkAction === 'changeTipo') {
-            await changeIncidenciaTipo(incidenciaId, req.body.bulkTipoId, req.currentAdmin.id);
+            await changeIncidenciaTipo(incidenciaId, req.body.bulkTipoId, req.currentAdmin.id, transaction);
           } else {
-            await updateIncidenciaState(incidenciaId, bulkAction, req.currentAdmin.id);
+            await updateIncidenciaState(incidenciaId, bulkAction, req.currentAdmin.id, transaction);
           }
         }
-        await run('COMMIT');
-      } catch (error) {
-        await run('ROLLBACK').catch(() => {});
-        throw error;
-      }
+      });
 
       res.redirect('/admin/incidencias?message=' + encodeURIComponent(`Actualizadas ${selectedIds.length} incidencias`));
     } catch (error) {

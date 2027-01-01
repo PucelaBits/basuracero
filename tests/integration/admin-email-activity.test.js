@@ -112,3 +112,22 @@ test('merge caps at 100, stable tie order, keeps existing system activity and fi
   expect((await query({eventType:'correo_asociado',incidenciaId:1500})).entries).toHaveLength(1);
   expect((await service.getActivityEntries({},{actorRole:'moderator'})).entries).toHaveLength(100);
 });
+
+test('accepted closure follow-up per round keeps original receipt; no contact or moderator disclosure',async()=>{
+  await contact(1601,'retained');await receipt(1601,'closure','sent',base+50);
+  for(const [round,state,sentAt] of [[2,'sent',base+60],[3,'sent',base+70],[4,'pending',null],[5,'unknown',null]]) {
+    await sql.run(`INSERT INTO notification_reopen_followups(id,subscription_id,incidencia_id,round,consented_at,state,created_at,due_at,updated_at,attempts,sent_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`,[`fixture_followup_${round}`,'secret_sub_1601',1601,round,base,state,base,base,base+100,1,sentAt]);
+  }
+  const filters={incidenciaId:1601,eventType:'correo_aceptado_closure'};
+  const {entries}=await query(filters);
+  expect(entries.map(x=>[x.id,x.created_at,x.metadata_json,x.notification_status])).toEqual([
+    ['correo:1601:closure:3',await formatDate(base+70),'{"ronda":3}','accepted'],
+    ['correo:1601:closure:2',await formatDate(base+60),'{"ronda":2}','accepted'],
+    ['correo:1601:closure',await formatDate(base+50),null,'accepted']
+  ]);
+  expect(JSON.stringify(entries)).not.toMatch(/secret_sub_|fixture_followup_|FICTION_/);
+  expect((await service.getActivityEntries(filters,{actorRole:'moderator'})).entries).toEqual([]);
+  await sql.run("UPDATE notification_subscriptions SET state='terminal',email_ciphertext=NULL WHERE incidencia_id=1601");
+  expect((await query(filters)).entries).toEqual([]);
+});

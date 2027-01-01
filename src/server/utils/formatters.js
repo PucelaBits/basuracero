@@ -24,6 +24,7 @@ function toCSV(incidencias) {
       estado: item.estado,
       direccion: item.direccion,
       reportes_solucion: item.reportes_solucion,
+      ronda_resolucion: item.ronda_resolucion,
       reportes_inadecuado: item.reportes_inadecuado,
       ...item.direccion_completa,
     };
@@ -61,6 +62,7 @@ function toGeoJSON(incidencias) {
         direccion: inc.direccion,
         direccion_completa: inc.direccion_completa,
         reportes_solucion: inc.reportes_solucion,
+        ronda_resolucion: inc.ronda_resolucion,
         reportes_inadecuado: inc.reportes_inadecuado,
         imagenes: inc.imagenes?.map(img => getFullImageUrl(img.ruta_imagen)) || [],
         "marker-symbol": "marker",

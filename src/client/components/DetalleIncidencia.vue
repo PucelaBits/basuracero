@@ -189,7 +189,7 @@
         <v-row class="mb-0">
           <v-col v-if="incidencia.estado === 'activa'" cols="auto" class="pt-2 pb-1">
             <v-btn
-              @click="mostrarDialogoConfirmacion = true"
+              @click="abrirConfirmacionSolucion"
               :loading="reportando"
               :disabled="reportando"
               color="success"
@@ -458,6 +458,7 @@ export default {
     const route = useRoute();
     const dialog = ref(props.modelValue);
     const mostrarDialogoConfirmacion = ref(false);
+    const rondaConfirmacion = ref(null);
     const mostrarDialogoAdvertencia = ref(false);
     const dialogImagen = ref(false);
     const captchaSolution = ref(null);
@@ -639,6 +640,11 @@ export default {
       }
     };
 
+    const abrirConfirmacionSolucion = () => {
+      rondaConfirmacion.value = props.incidencia.ronda_resolucion ?? undefined;
+      mostrarDialogoConfirmacion.value = true;
+    };
+
     const confirmarSolucion = async () => {
       if (captchaEnabled && !captchaSolution.value) {
         mostrarError('Por favor, completa el captcha.');
@@ -655,7 +661,7 @@ export default {
       mostrarDialogoConfirmacion.value = false;
       try {
         const codigoUnico = localStorage.getItem(`incidencia_${props.incidencia.id}`);
-        const resultado = await resolverIncidencia(props.incidencia.id, captchaSolution.value, codigoUnico, nombreUsuario.value);
+        const resultado = await resolverIncidencia(props.incidencia.id, captchaSolution.value, codigoUnico, nombreUsuario.value, rondaConfirmacion.value);
         if (isComponentMounted.value) {
           if (resultado.solucionada) {
             props.incidencia.estado = 'solucionada';
@@ -669,6 +675,7 @@ export default {
         }
       } catch (error) {
         if (isComponentMounted.value) {
+          if (error.incidenciaActualizada) Object.assign(props.incidencia, error.incidenciaActualizada);
           mostrarError(error.response?.data?.error || `Error al marcar como ${textoEstadoSolucionado.value.toLowerCase()}`);
         }
       } finally {
@@ -831,7 +838,7 @@ export default {
         const query = { ...route.query }
         delete query.confirmarSolucion
         router.replace({ query })
-        if (props.incidencia.estado === 'activa') mostrarDialogoConfirmacion.value = true
+        if (props.incidencia.estado === 'activa') abrirConfirmacionSolucion()
       }
     });
 
@@ -987,6 +994,7 @@ export default {
       cerrarParaNavegacion,
       abrirImagenCompleta,
       formatDate,
+      abrirConfirmacionSolucion,
       confirmarSolucion,
       cancelarConfirmacion,
       reportando,

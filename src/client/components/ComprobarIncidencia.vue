@@ -16,9 +16,11 @@
         </v-card-text>
         <v-card-actions class="px-4 pb-3 flex-column align-stretch">
           <template v-if="!resultado && (preview || fallbackPreview)">
+            <v-checkbox v-if="canReopen" v-model="followup" label="Avísame si vuelve a cerrarse"
+              density="compact" hide-details :disabled="enviando || lockedChoice !== null" class="reopen-followup" />
             <v-btn v-for="(choice, index) in choices" :key="choice" block size="large" :variant="index === 0 ? 'flat' : 'outlined'" color="primary"
               :class="index === 1 ? 'ma-0 mt-2' : ''" :loading="enviando && lockedChoice === choice" :disabled="enviando || Boolean(lockedChoice && lockedChoice !== choice)" @click="enviar(choice)">
-              {{ choice === 'si' ? 'Sí, ya se solucionó' : 'No, sigue ahí' }}
+              {{ choice === 'si' ? 'Sí, ya se solucionó' : canReopen ? 'Reabrir incidencia' : 'No, sigue ahí' }}
             </v-btn>
           </template>
           <v-btn v-else-if="!resultado && !cargando" block size="large" variant="flat" color="primary" @click="cargarPreview">Reintentar</v-btn>
@@ -44,6 +46,10 @@ const enviando = ref(false)
 const cargando = ref(false)
 const lockedChoice = ref(null)
 const preview = ref(null)
+const canReopen = computed(() => preview.value?.canReopen === true && preview.value?.state === 'solucionada' && preview.value?.usedChoice === null)
+const followup = ref(false)
+const lockedReopen = ref(false)
+const lockedFollowup = ref(false)
 const fallbackPreview = ref(false)
 const resultado = ref(valido ? '' : 'Este enlace no es válido. Abre de nuevo el enlace del correo.')
 const errorTemporal = ref('')
@@ -60,7 +66,8 @@ async function mostrarResultado(texto, id = null) {
   resultadoTexto.value?.focus()
 }
 
-function resultadoSegun(choice, state, closedByEmail) {
+function resultadoSegun(choice, state, closedByEmail, reopened = false) {
+  if (reopened) return 'Incidencia reabierta.'
   if (choice === 'no') return state === 'solucionada'
     ? 'Gracias. Hemos registrado que sigue pendiente. El aviso no se ha reabierto automáticamente.'
     : 'Gracias. Hemos registrado que sigue pendiente.'
@@ -81,7 +88,10 @@ async function cargarPreview() {
       errorTemporal.value = 'No se ha podido cargar el aviso. Vuelve a intentarlo.'
       return
     }
-    if (data.usedChoice !== null) return await mostrarResultado(resultadoSegun(data.usedChoice,data.state,data.closedByEmail), data.incidenciaId)
+    if (data.usedChoice !== null) {
+      const reopened = data.usedChoice === 'no' && data.reopened === true && Number.isSafeInteger(data.newRound) && data.newRound > 1
+      return await mostrarResultado(resultadoSegun(data.usedChoice,data.state,data.closedByEmail,reopened), data.incidenciaId)
+    }
     preview.value = { ...data, photo: safePreviewPhoto(data.photo) }
   } catch {
     // The preview is optional for already existing email links; a transient
@@ -92,12 +102,18 @@ async function cargarPreview() {
 
 async function enviar(choice) {
   if (!valido || (!preview.value && !fallbackPreview.value) || enviando.value || resultado.value || !choices.value.includes(choice) || (lockedChoice.value && lockedChoice.value !== choice)) return
-  lockedChoice.value = choice
+  if (lockedChoice.value === null) {
+    lockedChoice.value = choice
+    lockedReopen.value = choice === 'no' && canReopen.value
+    lockedFollowup.value = lockedReopen.value && followup.value === true
+  }
   enviando.value = true
   errorTemporal.value = ''
   try {
-    const { status, data } = await notificationPost('/api/notificaciones/comprobar', { token: props.token, choice })
-    if ([400,410].includes(status)) return await mostrarResultado('Este enlace no es válido, ha caducado o ya se ha respondido.')
+    const body = { token: props.token, choice }
+    if (lockedReopen.value) Object.assign(body, { intent: 'reopen', followup: lockedFollowup.value })
+    const { status, data } = await notificationPost('/api/notificaciones/comprobar', body)
+    if ([400,409,410].includes(status)) return await mostrarResultado('Este enlace no es válido, ha caducado o ya se ha respondido.')
     if (status === 429) {
       errorTemporal.value = 'Demasiados intentos. Espera un momento y vuelve a intentar la misma opción.'
       return
@@ -105,7 +121,8 @@ async function enviar(choice) {
     if (status !== 200 || data?.ok !== true || !validIncidentId(data.incidenciaId) || (preview.value && data.incidenciaId !== preview.value.incidenciaId) ||
       data.choice !== choice || !['activa','solucionada'].includes(data.state) || typeof data.closedByEmail !== 'boolean' ||
       typeof data.replayed !== 'boolean' || (choice === 'si' && data.state !== 'solucionada' && !data.replayed)) throw Error('response')
-    await mostrarResultado(resultadoSegun(choice,data.state,data.closedByEmail),data.incidenciaId)
+    if (lockedReopen.value && (data.reopened !== true || !Number.isSafeInteger(data.newRound) || data.newRound < 2)) throw Error('reopen response')
+    await mostrarResultado(resultadoSegun(choice,data.state,data.closedByEmail,lockedReopen.value),data.incidenciaId)
   } catch {
     // The response may have been lost after the server committed. Only allow
     // repeating the same idempotent answer, never switching it in uncertainty.
@@ -116,4 +133,5 @@ onMounted(cargarPreview)
 </script>
 <style scoped>
 .resultado-texto:focus { outline: none; }
+.reopen-followup { margin-bottom: 4px; }
 </style>

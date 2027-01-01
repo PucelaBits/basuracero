@@ -97,3 +97,35 @@ describe('Migraciones SQLite', () => {
     expect(foreignKeyErrors).toHaveLength(0);
   });
 });
+
+test('adds round 1 without revising legacy votes, closure metadata or producing a false archive',async()=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'bc-round-migration-fixture-'));
+  const file=path.join(tmp,'prior.sqlite');
+  const legacy=openDatabase(file);
+  try {
+    await legacy.exec(`CREATE TABLE tipos_incidencias(id INTEGER PRIMARY KEY AUTOINCREMENT,nombre TEXT NOT NULL UNIQUE);
+      INSERT INTO tipos_incidencias(id,nombre) VALUES(1,'Legacy');
+      CREATE TABLE incidencias(id INTEGER PRIMARY KEY AUTOINCREMENT,tipo_id INTEGER NOT NULL,descripcion TEXT NOT NULL,
+        fecha DATETIME DEFAULT CURRENT_TIMESTAMP,estado TEXT DEFAULT 'activa',fecha_solucion DATETIME,
+        cierre_origen TEXT,cierre_canal TEXT);
+      INSERT INTO incidencias(id,tipo_id,descripcion,fecha,estado,fecha_solucion,cierre_origen,cierre_canal)
+        VALUES(1,1,'legacy fixture','2026-01-01 09:00:00','solucionada','2026-03-01 12:34:56','votos',NULL);
+      CREATE TABLE reportes_solucion(id INTEGER PRIMARY KEY AUTOINCREMENT,incidencia_id INTEGER,ip TEXT,
+        fecha DATETIME,usuario TEXT,es_autor INTEGER,FOREIGN KEY(incidencia_id) REFERENCES incidencias(id));
+      INSERT INTO reportes_solucion(id,incidencia_id,ip,fecha,usuario,es_autor) VALUES
+      (17,1,'fixture-anon-a','2026-03-01 12:11:10','Fixture A',NULL),
+      (42,1,'fixture-anon-b','2026-03-01 12:34:56','Fixture B',0);`);
+    const old=await legacy.all('SELECT * FROM reportes_solucion ORDER BY id');
+    await legacy.close();
+    runMigrations(file);runMigrations(file);
+    const upgraded=openDatabase(file);
+    try {
+      expect(await upgraded.all('SELECT * FROM reportes_solucion ORDER BY id')).toEqual(old);
+      expect(await upgraded.get('SELECT estado,fecha_solucion,cierre_origen,cierre_canal,ronda_resolucion FROM incidencias WHERE id=1')).toEqual({estado:'solucionada',fecha_solucion:'2026-03-01 12:34:56',cierre_origen:'votos',cierre_canal:null,ronda_resolucion:1});
+      expect(await upgraded.all('SELECT * FROM rondas_cerradas')).toEqual([]);
+      expect(await upgraded.all('SELECT * FROM reportes_solucion_historicos')).toEqual([]);
+      expect(await upgraded.all('PRAGMA foreign_key_check')).toEqual([]);
+      expect(await upgraded.get('PRAGMA integrity_check')).toEqual({integrity_check:'ok'});
+    } finally {await upgraded.close();}
+  } finally {fs.rmSync(tmp,{recursive:true,force:true});}
+});

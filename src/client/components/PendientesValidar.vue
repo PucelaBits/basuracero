@@ -254,6 +254,7 @@ const { resolverIncidencia } = useResolverIncidencia()
 const whatsAppShare = useWhatsAppShare()
 const { añadirFavorito, esFavorito, loadFavoritos } = useFavoritosStore()
 const mostrarDialogoConfirmacion = ref(false)
+const rondaConfirmacion = ref(null)
 const mostrarDialogoWhatsApp = ref(false)
 const mostrarDialogoError = ref(false)
 const mostrarDialogoAdvertencia = ref(false)
@@ -354,6 +355,7 @@ const verificarEstadoIncidencia = async (incidenciaId, estado) => {
         ocultarFaldon(incidenciaSeleccionada.value)
       }
     } else if (estado === 'solucionada') {
+      rondaConfirmacion.value = incidenciaSeleccionada.value.ronda_resolucion ?? undefined
       mostrarDialogoConfirmacion.value = true
       await nextTick()
       inicializarCaptcha()
@@ -399,7 +401,8 @@ const confirmarSolucion = async () => {
       incidenciaSeleccionada.value.id,
       captchaSolution.value,
       codigoUnico,
-      String(nombreUsuario.value).trim()
+      String(nombreUsuario.value).trim(),
+      rondaConfirmacion.value
     );
     
     if (resultado.solucionada) {
@@ -429,6 +432,11 @@ const confirmarSolucion = async () => {
 
   } catch (error) {
     console.error('Error en confirmarSolucion:', error);
+    if (error.incidenciaActualizada) {
+      const original = props.incidencias.find(inc => inc.id === incidenciaSeleccionada.value.id);
+      if (original) Object.assign(original, error.incidenciaActualizada);
+      Object.assign(incidenciaSeleccionada.value, error.incidenciaActualizada);
+    }
     mostrarError(error.response?.data?.error || `Error al marcar como ${textoEstadoSolucionado.value.toLowerCase()}`);
   } finally {
     if (captchaWidget.value) {

@@ -2,7 +2,8 @@ const fs = require('fs').promises;
 const path = require('path');
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
-const { all, get, run } = require('../utils/dbAsync');
+const { all, get, run, db } = require('../utils/dbAsync');
+const { withResolutionTransaction, archiveAndReopen, eraseResolutionReports } = require('../utils/resolutionRound');
 const { recordActivity } = require('../utils/activity');
 const { DEFAULT_TIPO_ICON, normalizeTipoIcon } = require('./iconCatalog');
 
@@ -165,10 +166,10 @@ function sanitizeAdmin(row) {
   };
 }
 
-async function createAuditLog(adminUserId, action, entityType, entityId, beforeState, afterState) {
-  const actor = adminUserId ? await getAdminById(adminUserId) : null;
+async function createAuditLog(adminUserId, action, entityType, entityId, beforeState, afterState, transaction = null) {
+  const actor = adminUserId ? (transaction ? await transaction.get('SELECT role FROM admin_users WHERE id=?',[adminUserId]) : await getAdminById(adminUserId)) : null;
   const actorRole = actor?.role || null;
-  await run(
+  await (transaction?.run || run)(
     `INSERT INTO admin_audit_log (
       admin_user_id,
       actor_role,
@@ -192,20 +193,12 @@ async function createAuditLog(adminUserId, action, entityType, entityId, beforeS
   const incidenciaId = entityType === 'incidencia' && afterState !== null
     ? Number.parseInt(entityId, 10)
     : (beforeState?.incidencia_id || afterState?.incidencia_id || null);
-  await recordActivity({
-    eventType: action,
-    eventGroup: 'administracion',
-    actorType: 'admin',
-    actorRole,
-    adminUserId,
-    incidenciaId: Number.isInteger(incidenciaId) ? incidenciaId : null,
-    metadata: {
-      entityType,
-      entityId: entityId != null ? String(entityId) : null,
-      before: beforeState || null,
-      after: afterState || null
-    }
-  });
+  const metadata={ entityType, entityId: entityId != null ? String(entityId) : null, before: beforeState || null, after: afterState || null };
+  if(transaction)await transaction.run(`INSERT INTO activity_log(event_type,event_group,actor_type,actor_role,admin_user_id,incidencia_id,metadata_json,created_at)
+    VALUES(?,'administracion','admin',?,?,?,?,datetime('now','localtime'))`,
+  [action,actorRole,adminUserId||null,Number.isInteger(incidenciaId)?incidenciaId:null,JSON.stringify(metadata)]);
+  else await recordActivity({ eventType:action,eventGroup:'administracion',actorType:'admin',actorRole,adminUserId,
+    incidenciaId:Number.isInteger(incidenciaId)?incidenciaId:null,metadata });
 }
 
 async function getAdminById(adminId, { includePasswordHash = false } = {}) {
@@ -614,48 +607,72 @@ async function forcePasswordReset(adminId, actingAdminId) {
   return updated;
 }
 
-async function updateIncidenciaState(incidenciaId, nextState, actingAdminId) {
-  const current = await get('SELECT id, estado, tipo_id, fecha_solucion, fecha_spam FROM incidencias WHERE id = ?', [incidenciaId]);
-  if (!current) {
-    throw new Error('Incidencia no encontrada.');
+// Leaving a solved state closes that vote round permanently. Spam transitions
+// also archive if the previous state was solved; the active intermediate is
+// transaction-local. Reactivating ordinary spam keeps its votes as before.
+async function prepareStateTransition({ get, run, current, nextState }) {
+  if (current.estado === 'solucionada' && nextState !== 'solucionada') {
+    const archived = await archiveAndReopen({ get, run, incidenceId: current.id,
+      expectedRound: current.ronda_resolucion, expectedClosedAt: current.fecha_solucion, requireCommunity: false });
+    if (!archived) throw new Error('La ronda de resolución ha cambiado.');
+    return archived;
   }
-
-  const updates = {
-    activa: `UPDATE incidencias SET estado = 'activa', fecha_solucion = NULL, fecha_spam = NULL, cierre_origen = NULL WHERE id = ?`,
-    solucionada: `UPDATE incidencias SET estado = 'solucionada', fecha_solucion = datetime('now', 'localtime'), cierre_origen = CASE WHEN estado = 'solucionada' THEN cierre_origen ELSE 'admin' END WHERE id = ?`,
-    spam: `UPDATE incidencias SET estado = 'spam', fecha_spam = datetime('now', 'localtime'), cierre_origen = NULL WHERE id = ?`
-  };
-
-  if (!updates[nextState]) {
-    throw new Error('Estado de incidencia no soportado.');
+  if (current.estado === 'spam' && nextState === 'activa') {
+    if (current.ronda_resolucion >= Number.MAX_SAFE_INTEGER) throw new Error('Ronda de resolución inválida.');
+    const result = await run('UPDATE incidencias SET ronda_resolucion=ronda_resolucion+1 WHERE id=? AND estado=? AND ronda_resolucion=?',
+      [current.id,current.estado,current.ronda_resolucion]);
+    if (result.changes !== 1) throw new Error('La ronda de resolución ha cambiado.');
+    return { newRound: current.ronda_resolucion+1, archivedVotes: 0 };
   }
-
-  await run(updates[nextState], [incidenciaId]);
-  const updated = await get('SELECT id, estado, tipo_id, fecha_solucion, fecha_spam FROM incidencias WHERE id = ?', [incidenciaId]);
-  await createAuditLog(actingAdminId, `set_incidencia_${nextState}`, 'incidencia', incidenciaId, current, updated);
-  return updated;
+  return null;
 }
 
-async function changeIncidenciaTipo(incidenciaId, tipoId, actingAdminId) {
-  const current = await get('SELECT id, tipo_id, estado FROM incidencias WHERE id = ?', [incidenciaId]);
+async function updateIncidenciaState(incidenciaId, nextState, actingAdminId, transaction = null) {
+  const updates = {
+    activa: `UPDATE incidencias SET estado='activa',fecha_solucion=NULL,fecha_spam=NULL,cierre_origen=NULL,cierre_canal=NULL WHERE id=?`,
+    solucionada: `UPDATE incidencias SET estado='solucionada',fecha_solucion=datetime('now','localtime'),fecha_spam=NULL,cierre_origen='admin',cierre_canal=NULL WHERE id=?`,
+    spam: `UPDATE incidencias SET estado='spam',fecha_spam=datetime('now','localtime'),cierre_origen=NULL,cierre_canal=NULL WHERE id=?`
+  };
+  if (!Object.hasOwn(updates,nextState)) throw new Error('Estado de incidencia no soportado.');
+  const apply = async ({get,run}) => {
+    const sql='SELECT id,estado,tipo_id,fecha_solucion,fecha_spam,cierre_origen,cierre_canal,ronda_resolucion FROM incidencias WHERE id=?';
+    const current=await get(sql,[incidenciaId]);
+    if (!current) throw new Error('Incidencia no encontrada.');
+    if (current.estado === nextState) return {current,updated:current,unchanged:true};
+    const round=await prepareStateTransition({get,run,current,nextState});
+    // When archiveAndReopen has already returned the requested active state,
+    // a second state update is unnecessary, but safe within the transaction.
+    await run(updates[nextState],[incidenciaId]);
+    const updated=await get(sql,[incidenciaId]);
+    await createAuditLog(actingAdminId,`set_incidencia_${nextState}`,'incidencia',incidenciaId,current,
+      {...updated,...(round?{votos_archivados:round.archivedVotes}:{})},{get,run});
+    return {current,updated};
+  };
+  const result=transaction?await apply(transaction):await withResolutionTransaction(db.dbPath,apply);
+  return result.updated;
+}
+
+async function changeIncidenciaTipo(incidenciaId, tipoId, actingAdminId, transaction = null) {
+  const read=transaction?.get||get,write=transaction?.run||run;
+  const current = await read('SELECT id, tipo_id, estado FROM incidencias WHERE id = ?', [incidenciaId]);
   if (!current) {
     throw new Error('Incidencia no encontrada.');
   }
 
-  const tipo = await get('SELECT id, nombre FROM tipos_incidencias WHERE id = ?', [tipoId]);
+  const tipo = await read('SELECT id, nombre FROM tipos_incidencias WHERE id = ?', [tipoId]);
   if (!tipo) {
     throw new Error('Tipo de incidencia no encontrado.');
   }
 
-  await run(
+  await write(
     `UPDATE incidencias
      SET tipo_id = ?
      WHERE id = ?`,
     [tipoId, incidenciaId]
   );
 
-  const updated = await get('SELECT id, tipo_id, estado FROM incidencias WHERE id = ?', [incidenciaId]);
-  await createAuditLog(actingAdminId, 'change_incidencia_tipo', 'incidencia', incidenciaId, current, updated);
+  const updated = await read('SELECT id, tipo_id, estado FROM incidencias WHERE id = ?', [incidenciaId]);
+  await createAuditLog(actingAdminId, 'change_incidencia_tipo', 'incidencia', incidenciaId, current, updated,transaction);
   return { updated, tipo };
 }
 
@@ -674,7 +691,10 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
        longitud,
        estado,
        fecha_solucion,
-       fecha_spam
+       fecha_spam,
+       cierre_origen,
+       cierre_canal,
+       ronda_resolucion
      FROM incidencias
      WHERE id = ?`,
     [incidenciaId]
@@ -758,7 +778,11 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
     return { ...current, unchanged: true };
   }
 
-  await run(
+  const transition = await withResolutionTransaction(db.dbPath, async ({get,run}) => {
+    const fresh=await get('SELECT id,estado,fecha_solucion,ronda_resolucion FROM incidencias WHERE id=?',[incidenciaId]);
+    if (!fresh || fresh.estado!==current.estado || fresh.ronda_resolucion!==current.ronda_resolucion || fresh.fecha_solucion!==current.fecha_solucion) throw new Error('La incidencia se ha actualizado. Recarga antes de editar.');
+    const round=await prepareStateTransition({get,run,current,nextState:nextEstado});
+    await run(
     `UPDATE incidencias
      SET tipo_id = ?,
          descripcion = ?,
@@ -770,6 +794,7 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
          direccion_json = ?,
          barrio = ?,
          cierre_origen = CASE WHEN ? = 'solucionada' THEN CASE WHEN estado = 'solucionada' THEN cierre_origen ELSE 'admin' END ELSE NULL END,
+         cierre_canal = CASE WHEN ? = 'solucionada' AND estado='solucionada' THEN cierre_canal ELSE NULL END,
          estado = ?,
          fecha_solucion = ?,
          fecha_spam = ?
@@ -784,6 +809,7 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
       resolvedDireccion,
       resolvedDireccionJson,
       resolvedBarrio,
+      nextEstado,
       nextEstado,
       nextEstado,
       fechaSolucion,
@@ -806,14 +832,19 @@ async function updateIncidencia(incidenciaId, updates, actingAdminId) {
        barrio,
        estado,
        fecha_solucion,
-       fecha_spam
+       fecha_spam,
+       cierre_origen,
+       cierre_canal,
+       ronda_resolucion
      FROM incidencias
      WHERE id = ?`,
     [incidenciaId]
   );
 
-  await createAuditLog(actingAdminId, 'update_incidencia', 'incidencia', incidenciaId, current, updated);
-  return updated;
+    await createAuditLog(actingAdminId,'update_incidencia','incidencia',incidenciaId,current,{...updated,...(round?{votos_archivados:round.archivedVotes}:{})},{get,run});
+    return updated;
+  });
+  return transition;
 }
 
 async function deleteIncidenciaImage(incidenciaId, imageId, actingAdminId) {
@@ -873,55 +904,34 @@ async function replaceIncidenciaImage(incidenciaId, imageId, filename, actingAdm
   return updated;
 }
 
-async function clearSolutionReports(incidenciaId, actingAdminId) {
-  const before = await get(
-    `SELECT i.id, i.estado, i.fecha_solucion,
-            (SELECT COUNT(*) FROM reportes_solucion WHERE incidencia_id = i.id) AS reportes_solucion
-     FROM incidencias i
-     WHERE i.id = ?`,
-    [incidenciaId]
-  );
-
-  if (!before) {
-    throw new Error('Incidencia no encontrada.');
-  }
-
-  await run('DELETE FROM reportes_solucion WHERE incidencia_id = ?', [incidenciaId]);
-  await run(
-    `UPDATE incidencias
-     SET estado = 'activa',
-         cierre_origen = NULL,
-         fecha_solucion = NULL
-     WHERE id = ? AND estado = 'solucionada'`,
-    [incidenciaId]
-  );
-
-  const after = await get(
-    `SELECT i.id, i.estado, i.fecha_solucion,
-            (SELECT COUNT(*) FROM reportes_solucion WHERE incidencia_id = i.id) AS reportes_solucion
-     FROM incidencias i
-     WHERE i.id = ?`,
-    [incidenciaId]
-  );
-
-  await createAuditLog(actingAdminId, 'clear_solution_reports', 'incidencia', incidenciaId, before, after);
-  return after;
+async function clearSolutionReports(incidenciaId, actingAdminId, transaction = null) {
+  const apply=async ({get,run})=>{
+    const sql=`SELECT i.id,i.estado,i.fecha_solucion,i.ronda_resolucion,
+      (SELECT COUNT(*) FROM reportes_solucion WHERE incidencia_id=i.id) AS reportes_solucion,
+      (SELECT COUNT(*) FROM reportes_solucion_historicos WHERE incidencia_id=i.id) AS reportes_historicos
+      FROM incidencias i WHERE i.id=?`;
+    const before=await get(sql,[incidenciaId]);
+    if(!before)throw new Error('Incidencia no encontrada.');
+    await eraseResolutionReports({get,run,incidenceId:incidenciaId});
+    const after=await get(sql,[incidenciaId]);
+    await createAuditLog(actingAdminId,'clear_solution_reports','incidencia',incidenciaId,before,after,{get,run});
+    return after;
+  };
+  return transaction?apply(transaction):withResolutionTransaction(db.dbPath,apply);
 }
 
 async function deleteSolutionReport(reportId, actingAdminId) {
-  const current = await get(
-    `SELECT id, incidencia_id, ip, fecha, usuario
-     FROM reportes_solucion
-     WHERE id = ?`,
-    [reportId]
-  );
-
-  if (!current) {
-    throw new Error('Reporte de solucion no encontrado.');
-  }
-
-  await run('DELETE FROM reportes_solucion WHERE id = ?', [reportId]);
-  await createAuditLog(actingAdminId, 'delete_solution_report', 'solution_report', reportId, current, null);
+  const current=await withResolutionTransaction(db.dbPath,async ({get,run})=>{
+    const live=await get(`SELECT rs.id,rs.incidencia_id,rs.fecha,i.ronda_resolucion AS ronda,0 AS historico
+      FROM reportes_solucion rs JOIN incidencias i ON i.id=rs.incidencia_id WHERE rs.id=?`,[reportId]);
+    const historical=live?null:await get(`SELECT id,incidencia_id,fecha,ronda,1 AS historico
+      FROM reportes_solucion_historicos WHERE id=?`,[reportId]);
+    const item=live||historical;
+    if(!item)throw new Error('Reporte de solucion no encontrado.');
+    await run(historical?'DELETE FROM reportes_solucion_historicos WHERE id=?':'DELETE FROM reportes_solucion WHERE id=?',[reportId]);
+    await createAuditLog(actingAdminId,'delete_solution_report','solution_report',reportId,item,null,{get,run});
+    return item;
+  });
   return current;
 }
 
@@ -1028,8 +1038,9 @@ async function deleteIncidencia(incidenciaId, actingAdminId, confirmationText) {
     throw new Error('Incidencia no encontrada.');
   }
 
-  const [solutionReports, inadequateReports, externalReports, images] = await Promise.all([
+  const [solutionReports, historicalReports, inadequateReports, externalReports, images] = await Promise.all([
     all('SELECT id FROM reportes_solucion WHERE incidencia_id = ?', [incidenciaId]),
+    all('SELECT id FROM reportes_solucion_historicos WHERE incidencia_id = ?', [incidenciaId]),
     all('SELECT id FROM reportes_inadecuado WHERE incidencia_id = ?', [incidenciaId]),
     all('SELECT id FROM external_report_events WHERE incidencia_id = ?', [incidenciaId]),
     all('SELECT id, ruta_imagen FROM imagenes_incidencias WHERE incidencia_id = ?', [incidenciaId])
@@ -1038,6 +1049,8 @@ async function deleteIncidencia(incidenciaId, actingAdminId, confirmationText) {
   await run('BEGIN');
   try {
     await run('DELETE FROM reportes_solucion WHERE incidencia_id = ?', [incidenciaId]);
+    await run('DELETE FROM reportes_solucion_historicos WHERE incidencia_id = ?', [incidenciaId]);
+    await run('DELETE FROM rondas_cerradas WHERE incidencia_id = ?', [incidenciaId]);
     await run('DELETE FROM reportes_inadecuado WHERE incidencia_id = ?', [incidenciaId]);
     await run('DELETE FROM external_report_events WHERE incidencia_id = ?', [incidenciaId]);
     await run('DELETE FROM imagenes_incidencias WHERE incidencia_id = ?', [incidenciaId]);
@@ -1046,6 +1059,7 @@ async function deleteIncidencia(incidenciaId, actingAdminId, confirmationText) {
     await createAuditLog(actingAdminId, 'delete_incidencia', 'incidencia', incidenciaId, {
       ...current,
       solutionReports: solutionReports.length,
+      historicalSolutionReports: historicalReports.length,
       inadequateReports: inadequateReports.length,
       externalReports: externalReports.length,
       images: images.map((image) => image.ruta_imagen)
@@ -1121,6 +1135,7 @@ async function previewOldSolvable({ days, votes }) {
        i.descripcion,
        i.fecha,
        i.estado,
+       i.ronda_resolucion,
        t.nombre AS tipo,
        CAST(julianday('now', 'localtime') - julianday(i.fecha) AS INTEGER) AS antiguedad_dias,
        COUNT(rs.id) AS votos_solucion
@@ -1159,8 +1174,10 @@ async function executeOldSolvable({ days, votes, incidenciaIds }, actingAdminId)
        SET estado = 'solucionada',
            cierre_origen = 'admin',
            fecha_solucion = datetime('now', 'localtime')
-       WHERE id = ? AND estado = 'activa'`,
-      [candidate.id]
+       WHERE id = ? AND estado = 'activa' AND ronda_resolucion=?
+         AND datetime(fecha)<=datetime('now','localtime',?)
+         AND (SELECT COUNT(*) FROM reportes_solucion WHERE incidencia_id=incidencias.id)>=?`,
+      [candidate.id,candidate.ronda_resolucion,`-${Number.parseInt(days,10)} days`,Number.parseInt(votes,10)]
     );
     if (!closed.changes) continue;
     actuallyClosed.push(candidate);
@@ -1230,7 +1247,8 @@ function summarizeAuditAction(action) {
 
 async function getIncidenciaTimeline(incidenciaId) {
   const [solutionReports, inadequateReports, externalReports, imports, auditEntries, incidencia] = await Promise.all([
-    all('SELECT id, fecha, usuario FROM reportes_solucion WHERE incidencia_id = ?', [incidenciaId]),
+    all(`SELECT id,fecha,usuario FROM reportes_solucion WHERE incidencia_id=? UNION ALL
+         SELECT id,fecha,usuario FROM reportes_solucion_historicos WHERE incidencia_id=?`,[incidenciaId,incidenciaId]),
     all('SELECT id, fecha FROM reportes_inadecuado WHERE incidencia_id = ?', [incidenciaId]),
     all(`SELECT id, channel, event_type, created_at FROM external_report_events WHERE incidencia_id = ?`, [incidenciaId]),
     all(`SELECT id, channel, total, source, first_reported_at, imported_at FROM external_report_imports WHERE incidencia_id = ?`, [incidenciaId]),
@@ -1300,6 +1318,9 @@ async function getIncidenciaDetail(incidenciaId) {
        i.estado,
        i.fecha_solucion,
        i.fecha_spam,
+       i.ronda_resolucion,
+       EXISTS(SELECT 1 FROM rondas_cerradas rc WHERE rc.incidencia_id=i.id) AS reabierta,
+       (SELECT MAX(fecha_reapertura) FROM rondas_cerradas rc WHERE rc.incidencia_id=i.id) AS fecha_reapertura,
        i.ip,
        i.codigo_unico,
        t.nombre AS tipo,
@@ -1325,7 +1346,7 @@ async function getIncidenciaDetail(incidenciaId) {
     [incidenciaId]
   );
 
-  const [solutionReports, inadequateReports, externalReports, timeline] = await Promise.all([
+  const [solutionReports, historicalSolutionReports, rondasCerradas, inadequateReports, externalReports, timeline] = await Promise.all([
     all(
       `SELECT id, ip, fecha, usuario
        FROM reportes_solucion
@@ -1333,6 +1354,12 @@ async function getIncidenciaDetail(incidenciaId) {
        ORDER BY datetime(fecha) DESC, id DESC`,
       [incidenciaId]
     ),
+    all(`SELECT id,ronda,fecha,usuario,es_autor
+         FROM reportes_solucion_historicos WHERE incidencia_id=?
+         ORDER BY ronda DESC,datetime(fecha) DESC,id DESC`,[incidenciaId]),
+    all(`SELECT rc.ronda,rc.fecha_cierre,rc.fecha_reapertura,rc.cierre_origen,rc.cierre_canal,
+         (SELECT COUNT(*) FROM reportes_solucion_historicos h WHERE h.incidencia_id=rc.incidencia_id AND h.ronda=rc.ronda) AS votos
+         FROM rondas_cerradas rc WHERE rc.incidencia_id=? ORDER BY rc.ronda DESC`,[incidenciaId]),
     all(
       `SELECT id, ip, fecha
        FROM reportes_inadecuado
@@ -1359,6 +1386,8 @@ async function getIncidenciaDetail(incidenciaId) {
     })),
     imageUrls: imagenes.map((image) => `/uploads/${image.ruta_imagen}`),
     solutionReports,
+    historicalSolutionReports,
+    rondasCerradas,
     inadequateReports,
     externalReports: externalReports.map((report) => ({
       ...report,
@@ -1413,6 +1442,9 @@ async function getAdminIncidenciasList({ search = '', estado = '', tipoId = '', 
        i.direccion,
        i.barrio,
        i.estado,
+       i.ronda_resolucion,
+       EXISTS(SELECT 1 FROM rondas_cerradas rc WHERE rc.incidencia_id=i.id) AS reabierta,
+       (SELECT MAX(fecha_reapertura) FROM rondas_cerradas rc WHERE rc.incidencia_id=i.id) AS fecha_reapertura,
        i.tipo_id,
        t.nombre AS tipo,
        t.icono AS tipo_icono,
@@ -1831,6 +1863,9 @@ async function getActivityEntries(filters = {}, { actorRole } = {}) {
     `SELECT COUNT(*) AS available FROM sqlite_master WHERE type='table'
       AND name IN ('notification_subscriptions','notification_delivery_history') HAVING COUNT(*)=2`
   ));
+  const includeRoundClosure = includeEmail && Boolean(await get(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='notification_reopen_followups'`
+  ));
   const clauses = [actorClause];
   const params = [];
   const eventType = String(filters.eventType || '').trim();
@@ -1891,7 +1926,17 @@ async function getActivityEntries(filters = {}, { actorRole } = {}) {
     JOIN incidencias i ON i.id=s.incidencia_id
     WHERE s.email_ciphertext IS NOT NULL AND s.state IN ('active','retained')
       AND h.state='sent' AND h.sent_at > 0
-      AND h.kind IN ('event','reminder','closure','manual','municipal')`;
+      AND h.kind IN ('event','reminder','closure','manual','municipal')
+    ${includeRoundClosure ? `UNION ALL
+    SELECT 'correo:' || i.id || ':closure:' || f.round,
+      'correo_aceptado_closure','correo','system',NULL,i.id,
+      json_object('ronda',f.round),NULL,NULL,datetime(f.sent_at,'unixepoch','localtime'),
+      NULL,i.descripcion,i.nombre,'auto','accepted'
+    FROM notification_reopen_followups f
+    JOIN notification_subscriptions s ON s.id=f.subscription_id
+    JOIN incidencias i ON i.id=s.incidencia_id AND i.id=f.incidencia_id
+    WHERE s.email_ciphertext IS NOT NULL AND s.state IN ('active','retained')
+      AND f.state='sent' AND f.sent_at>0` : ''}`;
   // SQLite produces at most 100 candidates per source. Only current retained
   // associations and accepted transport receipts qualify; no raw contact data.
   const entries = await all(includeEmail

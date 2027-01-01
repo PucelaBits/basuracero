@@ -2212,6 +2212,7 @@ function renderLayout({ title, body, currentAdmin, notice, csrfToken, pageClass 
           display: grid;
           gap: 4px;
           min-width: 0;
+          overflow-wrap: anywhere;
         }
         details.subtle-panel > summary {
           display: flex;
@@ -4280,6 +4281,7 @@ const notificationReasonLabels = {
 function notificationStatusLabel(summary, incidentState) {
   if (!summary) return 'Avisos no disponibles';
   if (!summary.hasEmail) return 'Sin correo';
+  if (summary.followupPending === true) return 'Aviso de cierre pendiente';
   if (summary.state === 'active' && summary.active) return incidentState === 'solucionada' ? 'Cierre pendiente' : 'Avisos activos';
   if (['opt-out', 'admin-stop'].includes(summary.stoppedReason)) return 'Avisos cancelados';
   if (['closed', 'owner-closed', 'email-closed'].includes(summary.stoppedReason)) return 'Seguimiento finalizado';
@@ -4314,7 +4316,7 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
   const validDays = Number.isSafeInteger(summary.manualCooldownDays) && summary.manualCooldownDays > 0;
   const validEarliest = Number.isSafeInteger(summary.manualEarliestAt) && summary.manualEarliestAt > 0 &&
     Number.isFinite(new Date(summary.manualEarliestAt < 1e12 ? summary.manualEarliestAt * 1000 : summary.manualEarliestAt).getTime());
-  const manualBlockedReason = summary.manualReason === 'no-accepted-reminder' && validDays
+  const manualBlockedReason = summary.followupPending ? 'Solo aviso de cierre.' : summary.manualReason === 'no-accepted-reminder' && validDays
     ? `${summary.manualCooldownDays} ${summary.manualCooldownDays === 1 ? 'día' : 'días'} tras el primer recordatorio.`
     : summary.manualReason === 'cooldown' && validEarliest
       ? `Desde el ${notificationDate(summary.manualEarliestAt)}.`
@@ -4333,14 +4335,14 @@ function renderNotificationDetail(summary, incidenceId, incidentState) {
     <p class="small notification-last-send">${summary.lastSentAt == null ? 'Sin envíos' : `Último: ${notificationDate(summary.lastSentAt)}`}</p>
     <div class="notification-contact-actions">
       ${manualAvailable ? `<form method="post" action="${base}/manual"><button type="submit" class="notification-primary">Enviar recordatorio adicional</button></form>` : `<button type="button" class="notification-primary" disabled aria-describedby="notification-manual-reason">Enviar recordatorio adicional</button><p class="notification-reminder-reason" id="notification-manual-reason">${escapeHtml(manualBlockedReason)}</p>`}
-      ${summary.active ? actionForm('cancelar','Dar de baja','¿Cancelar los avisos sin eliminar el correo?') : ''}
+      ${summary.active || summary.followupPending ? actionForm('cancelar','Dar de baja','¿Cancelar los avisos sin eliminar el correo?') : ''}
     </div>` : ''}
     <details class="notification-contact-details">
       <summary>Historial</summary>
       ${summary.closedByEmail ? '<p class="small"><strong>Cerrada desde enlace de correo</strong></p>' : ''}
       ${summary.lastPendingObservedAt != null ? `<p class="small"><strong>Última comprobación: sigue pendiente</strong> ${notificationDate(summary.lastPendingObservedAt)}</p>` : ''}
       ${summary.municipalConfirmedAt != null ? `<p class="small"><strong>Confirmó haber avisado al organismo</strong> · ${notificationDate(summary.municipalConfirmedAt)} (${summary.municipalConfirmedSource === 'email_link' ? 'desde el correo' : 'desde su aviso'}). No acredita recepción.</p>` : ''}
-      ${history.length ? `<ul>${history.map(job => `<li>${kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : (!summary.closedByEmail && summary.lastPendingObservedAt == null && summary.municipalConfirmedAt == null ? '<p class="small">No hay actividad registrada.</p>' : '')}
+      ${history.length ? `<ul>${history.map(job => `<li>${job.kind === 'closure' && Number.isSafeInteger(job.round) && job.round > 1 ? 'Nuevo cierre' : kindLabels[job.kind]} · ${stateLabels[job.state] || 'Estado no registrado'} · ${notificationDate(job.sentAt || job.updatedAt || job.createdAt)}</li>`).join('')}</ul><p class="small">Aceptado por el servicio no implica entregado en bandeja ni leído.</p>` : (!summary.closedByEmail && summary.lastPendingObservedAt == null && summary.municipalConfirmedAt == null ? '<p class="small">No hay actividad registrada.</p>' : '')}
     </details>
     ${summary.hasEmail ? `<details class="notification-contact-details">
       <summary>Privacidad</summary>
@@ -4377,6 +4379,8 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
   const cartoTileUrl = JSON.stringify(getCartoTileUrl());
   const images = incidencia.images || [];
   const solutionReports = incidencia.solutionReports || [];
+  const closedRounds = incidencia.rondasCerradas || [];
+  const historicalReports = incidencia.historicalSolutionReports || [];
   const inadequateReports = incidencia.inadequateReports || [];
   const externalReports = incidencia.externalReports || [];
   const timeline = incidencia.timeline || [];
@@ -4390,6 +4394,7 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
       aviso_importado: 'mdi-database-import-outline',
       update_incidencia: 'mdi-pencil-outline',
       set_incidencia_activa: 'mdi-play-circle-outline',
+      incidencia_reabierta_por_correo: 'mdi-history',
       set_incidencia_solucionada: 'mdi-check-decagram-outline',
       set_incidencia_spam: 'mdi-alert-octagon-outline',
       change_incidencia_tipo: 'mdi-tag-edit-outline',
@@ -4455,6 +4460,7 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
         <div class="detail-stats">
           <div class="detail-meta-row">
             <span class="detail-stat"><i class="mdi mdi-calendar" aria-hidden="true"></i>${formatDate(incidencia.fecha)}</span>
+            ${incidencia.reabierta ? `<span class="detail-stat"><i class="mdi mdi-history" aria-hidden="true"></i>Reabierta ${formatDate(incidencia.fecha_reapertura)}</span>` : ''}
             <span class="detail-stat"><i class="mdi mdi-map-marker" aria-hidden="true"></i>${escapeHtml(incidencia.direccion || incidencia.barrio || 'Sin dirección')}</span>
             <span class="detail-stat"><i class="mdi mdi-check-circle-outline" aria-hidden="true"></i>${incidencia.reportes_solucion || 0} ${incidencia.reportes_solucion === 1 ? 'voto de solución' : 'votos de solución'}</span>
             <span class="detail-stat"><i class="mdi mdi-alert-circle-outline" aria-hidden="true"></i>${incidencia.reportes_inadecuado || 0} ${incidencia.reportes_inadecuado === 1 ? 'reporte inadecuado' : 'reportes inadecuados'}</span>
@@ -4566,9 +4572,13 @@ function renderIncidenciaDetailPage({ currentAdmin, notice, incidencia, tipos, c
               </div>
             `
             : '<div class="empty-state">No hay reportes de solucion asociados.</div>'}
-            ${incidencia.reportes_solucion
+            ${closedRounds.length ? `<details class="incidence-secondary"><summary><span>Rondas anteriores</span><span class="small">${closedRounds.length}</span></summary>${closedRounds.map(round => {
+              const reports = historicalReports.filter(report => Number(report.ronda) === Number(round.ronda));
+              return `<section class="report-list"><p class="small">Cierre ${formatDateTime(round.fecha_cierre)} · ${reports.length} ${reports.length === 1 ? 'voto' : 'votos'} · Reapertura ${formatDateTime(round.fecha_reapertura)}</p>${reports.map(report => `<div class="report-row"><div class="report-meta"><strong>${escapeHtml(report.usuario || 'Sin usuario')}</strong><span class="small">${formatDate(report.fecha)}</span></div><form method="post" action="/admin/incidencias/${incidencia.id}/reportes-solucion/${report.id}/delete" data-confirm="Este voto anterior se eliminará definitivamente. ¿Continuar?"><button class="button-ghost detail-mini-button" type="submit">Borrar</button></form></div>`).join('')}</section>`;
+            }).join('')}</details>` : ''}
+            ${incidencia.reportes_solucion || historicalReports.length
               ? `
-                <form method="post" action="/admin/incidencias/${incidencia.id}/clear-solution-reports" data-confirm="Se eliminaran los reportes de solucion y la incidencia se reabrira si estaba solucionada. ¿Continuar?">
+                <form method="post" action="/admin/incidencias/${incidencia.id}/clear-solution-reports" data-confirm="Se eliminarán los votos actuales y anteriores y la incidencia se reabrirá si estaba solucionada. ¿Continuar?">
                   <button class="button-ghost detail-mini-button" type="submit">Limpiar solución</button>
                 </form>
               `
@@ -5052,7 +5062,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
           </div>
         </td>
         <td>${renderTipoBadge(incidencia.tipo, incidencia.tipo_icono, true)}</td>
-        <td><span class="status-chip">${escapeHtml(incidencia.estado || 'Sin estado')}</span>${canRunBulk ? `<div class="small">${escapeHtml(notificationStatusLabel(notificationSummaries[incidencia.id], incidencia.estado))}</div>` : ''}</td>
+        <td><span class="status-chip">${escapeHtml(incidencia.estado || 'Sin estado')}</span>${incidencia.reabierta ? '<div class="small">Reabierta</div>' : ''}${canRunBulk ? `<div class="small">${escapeHtml(notificationStatusLabel(notificationSummaries[incidencia.id], incidencia.estado))}</div>` : ''}</td>
         <td>${escapeHtml(incidencia.barrio || 'Sin barrio')}</td>
         ${isExternalReportingEnabled ? `<td>${incidencia.avisos_ayuntamiento || 0}</td>` : ''}
         <td>${incidencia.reportes_solucion || 0}</td>
@@ -5076,6 +5086,7 @@ function renderIncidenciasListPage({ currentAdmin, notice, incidencias, tipos, f
           <div class="ops-mobile-meta">
             <span>${renderTipoBadge(incidencia.tipo, incidencia.tipo_icono, true)}</span>
             <span class="status-chip">${escapeHtml(incidencia.estado || 'Sin estado')}</span>
+            ${incidencia.reabierta ? '<span class="small">Reabierta</span>' : ''}
             ${canRunBulk ? `<span class="small">${escapeHtml(notificationStatusLabel(notificationSummaries[incidencia.id], incidencia.estado))}</span>` : ''}
             ${isExternalReportingEnabled ? `<span class="small"><i class="mdi mdi-account-group-outline" aria-hidden="true"></i> ${incidencia.avisos_ayuntamiento || 0}</span>` : ''}
             <span class="small"><i class="mdi mdi-check-circle-outline" aria-hidden="true"></i> ${incidencia.reportes_solucion || 0}</span>
@@ -6064,6 +6075,7 @@ function renderSettingsPage({ currentAdmin, notice, settings, csrfToken, notific
               <label>Votos mínimos para considerar una incidencia antigua como solucionada
                 <input name="REPORTES_PARA_SOLUCIONAR_ANTIGUA" type="number" inputmode="numeric" min="1" max="100" value="${escapeAttr(settings.REPORTES_PARA_SOLUCIONAR_ANTIGUA)}" required>
               </label>
+              ${selectField('NOTIFICATIONS_REOPEN_EMAIL_ENABLED', 'Permitir reabrir incidencias por correo', [['false', 'No'], ['true', 'Sí']])}
             </div>
             <p class="small">El autor siempre puede resolver su incidencia con un voto.</p>
             ${sectionSaveButton('Resolución de incidencias', 'resolution')}
@@ -7066,6 +7078,7 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
     incidencia_resuelta_por_autor: 'La persona creadora la marcó como solucionada',
     incidencia_resuelta_por_votos: 'El sistema la marcó como solucionada por los votos',
     incidencia_resuelta_por_correo: 'Confirmada por correo',
+    incidencia_reabierta_por_correo: 'Reabierta desde correo',
     aviso_ayuntamiento_enviado: 'Se abrió el aviso al organismo responsable',
     aviso_organismo_confirmado: 'Confirmó haber avisado al organismo',
     update_incidencia: 'Actualizó una incidencia',
@@ -7109,7 +7122,13 @@ function renderAuditPage({ currentAdmin, notice, entries, eventTypes = [], filte
   const canViewLoginOrigin = currentAdmin?.role === 'administrator';
   const eventLabel = (eventType) => labels[eventType]
     || String(eventType || '').replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase());
-  const labelFor = (entry) => eventLabel(entry.event_type);
+  const labelFor = (entry) => {
+    if (entry.event_type === 'correo_aceptado_closure') {
+      try { const round = JSON.parse(entry.metadata_json || '{}').ronda; if(Number.isSafeInteger(round) && round > 1) return 'Aviso de nuevo cierre'; }
+      catch { /* Older entries have no round metadata. */ }
+    }
+    return eventLabel(entry.event_type);
+  };
   const fieldLabels = { estado: 'Estado', tipo_id: 'Categoría', descripcion: 'Descripción', direccion: 'Dirección', barrio: 'Barrio', nombre: 'Nombre', isActive: 'Acceso', is_active: 'Acceso', username: 'Usuario', reportes_solucion: 'Votos de resolución' };
   const formatValue = (value) => {
     if (value === null || value === undefined || value === '') return 'Sin valor';

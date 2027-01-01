@@ -15,3 +15,10 @@ test('municipal work is optional, follows ordinary notices across pages and prec
  expect(out.map(x=>[x.json.subscriptionId,x.json.kind])).toEqual([['event','event'],['closure','closure'],['week','reminder'],['city','municipal'],['both','municipal'],['manual','manual']]);
  expect(out.map(x=>x.pairedItem.item)).toEqual([0,1,1,0,1,1]);
 });
+
+test('reopened follow-up only requests closure with exact round, never another reminder',()=>{
+ const base={state:'solucionada',consentedAt:1,reminderAt:1,firstNeighborVoteId:1,manualEligible:true,municipalEligible:true,jobs:{}};
+ const input=[{json:{now:10,items:[{...base,subscriptionId:'round2',followupRound:2},{...base,subscriptionId:'round3',followupRound:3,jobs:{closure:'pending'}},{...base,subscriptionId:'done',followupRound:2,jobs:{closure:'sent'}},{...base,subscriptionId:'open',followupRound:2,state:'activa'},{...base,subscriptionId:'bad',followupRound:1},{...base,subscriptionId:'bad2',followupRound:'3'},{...base,subscriptionId:'legacy'}]}}];
+ const out=new Function('$input',script)({all:()=>input});
+ expect(out.map(x=>x.json)).toEqual([{subscriptionId:'round2',kind:'closure',round:2},{subscriptionId:'round3',kind:'closure',round:3},{subscriptionId:'legacy',kind:'closure',eventId:null}]);
+});

@@ -5,6 +5,7 @@ const path = require('path');
 // Transport credentials, encryption, server address/port and network configuration stay in env.
 const NOTIFICATION_SETTING_SPECS = Object.freeze({
   NOTIFICATIONS_ENABLED: { defaultValue: 'false', type: 'boolean' },
+  NOTIFICATIONS_REOPEN_EMAIL_ENABLED: { defaultValue: 'false', type: 'boolean' },
   NOTIFICATIONS_INCLUDE_PUBLIC_PHOTO: { defaultValue: 'true', type: 'boolean' },
   NOTIFICATIONS_PRIVACY_CONTROLLER: { defaultValue: '', maxLength: 300 },
   NOTIFICATIONS_PRIVACY_CONTACT: { defaultValue: '', maxLength: 254, type: 'optionalEmail' },
@@ -79,6 +80,7 @@ function readNotificationConfig(env = process.env, settings = {}) {
   const port = Number(env.NOTIFICATIONS_INTERNAL_PORT || 5051);
   const infraReady = Boolean(baseURL && key.length === 32 && workerToken.length >= 32 && Number.isInteger(port) && port > 1024 && port < 65536 && port !== Number(env.PORT || 5050));
   const enabled = requested && privacyReady && infraReady;
+  const reopenEmailEnabled = enabled && raw('NOTIFICATIONS_REOPEN_EMAIL_ENABLED') === 'true';
   const appName = String(own(settings,'APP_NAME') ? settings.APP_NAME || 'Basura Cero' : env.APP_NAME || env.VITE_APP_NAME || 'Basura Cero').trim().slice(0,100) || 'Basura Cero';
   const colorValue = String(own(settings,'APP_PRIMARY_COLOR') ? settings.APP_PRIMARY_COLOR || '#4b3481' : env.APP_PRIMARY_COLOR || '#4b3481').trim();
   const primaryColor = /^#[0-9a-f]{6}$/i.test(colorValue) ? colorValue : '#4b3481';
@@ -96,7 +98,7 @@ function readNotificationConfig(env = process.env, settings = {}) {
   const recipientName=whatsappSetting('WHATSAPP_SHARE_RECIPIENT_NAME','Ayuntamiento').replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,100)||'Ayuntamiento';
   const municipalRequested=raw('NOTIFICATIONS_MUNICIPAL_REMINDER_ENABLED')==='true';
   const municipalEnabled=enabled&&municipalRequested&&municipalChannelEnabled;
-  return { enabled, requested, infraReady, privacyReady, controller, contact, provider, additionalInfo, workerToken, key, baseURL, port, appName, primaryColor, uploadsDir, includePublicPhoto,
+  return { enabled, reopenEmailEnabled, requested, infraReady, privacyReady, controller, contact, provider, additionalInfo, workerToken, key, baseURL, port, appName, primaryColor, uploadsDir, includePublicPhoto,
     manualRequested, manualEnabled, manualSettingsValid, manualCooldownDays, manualDailyLimit, manualBatchLimit, manualQueueLimit,
     policyVersion: POLICY_VERSION, manualPolicyVersion: MANUAL_POLICY_VERSION, municipalEnabled,municipalRequested,municipalChannelEnabled,recipientName };
 }

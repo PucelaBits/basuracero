@@ -125,3 +125,31 @@ test('public previews are read-only and municipal link requires actual separate 
  expect((await request(app).post('/api/notificaciones/comprobar').send({token:rt,choice:'no'})).status).toBe(200);
  expect((await request(app).post('/api/notificaciones/comprobar/preview').send({token:rt})).body.usedChoice).toBe('no');
 });
+
+test('community closure email reopen is an explicit POST scoped to the current round; followup is one new opted-in closure',async()=>{
+ app=await require('../../src/server/app').createApp({logger:{log:()=>{},warn:()=>{},error:()=>{}}});
+ await dbAsync.run("INSERT INTO app_settings(key,value) VALUES('NOTIFICATIONS_REOPEN_EMAIL_ENABLED','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+ await require('../../src/server/admin/settings').getAppSettings({refresh:true});
+ const created=await postReport('reopen-fixture@example.invalid');expect(created.status).toBe(200);const id=created.body.id;
+ const sub=await dbAsync.get('SELECT id FROM notification_subscriptions WHERE incidencia_id=?',[id]);
+ for(let iteration=0;iteration<3;iteration++)await dbAsync.run('INSERT INTO reportes_solucion(incidencia_id,ip,usuario,es_autor) VALUES(?,?,?,0)',[id,'fixture-voter-'+iteration,'Fixture']);
+ await dbAsync.run("UPDATE incidencias SET estado='solucionada',fecha_solucion=datetime('now','localtime'),cierre_origen='votos' WHERE id=?",[id]);
+ const job=(await request(internal).post('/internal/notifications/claim').set('Authorization',auth).send({kind:'closure',subscriptionId:sub.id})).body.job;
+ expect(job?.kind).toBe('closure');expect(job.text).toContain('No, reabrir incidencia:');
+ const token=job.text.match(/choice=no&token=([0-9a-f.]+)/)[1];
+ expect((await request(internal).post('/internal/notifications/ack').set('Authorization',auth).send({jobId:job.jobId,claimId:job.claimId,outcome:'accepted'})).body.ok).toBe(true);
+ await request(app).get('/comprobar');
+ const preview=await request(app).post('/api/notificaciones/comprobar/preview').send({token});expect(preview.status).toBe(200);expect(preview.body).toMatchObject({incidenciaId:id,state:'solucionada',canReopen:true,usedChoice:null});
+ expect((await dbAsync.get('SELECT estado FROM incidencias WHERE id=?',[id])).estado).toBe('solucionada');
+ expect((await dbAsync.get('SELECT email_verified_at FROM notification_subscriptions WHERE id=?',[sub.id])).email_verified_at).toBeNull();
+ const body={token,choice:'no',intent:'reopen',followup:true};
+ const response=await request(app).post('/api/notificaciones/comprobar').send(body);expect(response.status).toBe(200);expect(response.headers['cache-control']).toBe('no-store');expect(response.body).toMatchObject({ok:true,state:'activa',reopened:true,replayed:false,followup:true,newRound:2,archivedVotes:3});
+ expect((await request(app).post('/api/notificaciones/comprobar').send(body)).body.replayed).toBe(true);
+ expect((await request(app).post('/api/notificaciones/comprobar').send({...body,followup:false})).status).toBe(410);
+ expect((await request(app).post('/api/notificaciones/comprobar/preview').send({token})).body).toMatchObject({reopened:true,followup:true,usedChoice:'no',canReopen:false});
+ expect(await dbAsync.get('SELECT COUNT(*) n FROM reportes_solucion WHERE incidencia_id=?',[id])).toEqual({n:0});
+ expect(await dbAsync.get('SELECT COUNT(*) n FROM reportes_solucion_historicos WHERE incidencia_id=?',[id])).toEqual({n:3});
+ expect(await dbAsync.get('SELECT state,round FROM notification_reopen_followups WHERE incidencia_id=?',[id])).toEqual({state:'pending',round:2});
+ expect((await request(internal).get('/internal/notifications/candidates').set('Authorization',auth)).body.items.some(x=>x.subscriptionId===sub.id)).toBe(false);
+ const publicDetail=await request(app).get('/api/incidencias/'+id);expect(publicDetail.body.estado).toBe('activa');expect(JSON.stringify(publicDetail.body)).not.toContain('reopen-fixture@example.invalid');
+});
